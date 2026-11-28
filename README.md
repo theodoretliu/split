@@ -80,7 +80,16 @@ link. It has the same create/get/update as the API:
 - `get_split` reads any split.
 
 Its input schemas, tool descriptions and server instructions tell the model
-the data shape and how the math works. `/mcp` 404s on the site's host, and the
+the data shape and how the math works.
+
+It is also an [MCP App](https://modelcontextprotocol.io/extensions/apps): on
+hosts that support it, each tool's result shows in the chat as a card with the
+QR code of the share link and what each person owes. The tools name the card's
+resource (`ui://split/split-card.html`, from `internal/server/mcp_app.html`), the
+host renders it in an iframe and sends it the tool result, and the result's
+`_meta` carries the QR code as SVG, which hosts aren't meant to show the model.
+
+`/mcp` 404s on the site's host, and the
 MCP host serves only `/mcp` and `/healthz`, redirecting other pages to the
 site. In development (`bin/dev`) `/mcp` is served on every host: point an MCP
 client (e.g. `npx @modelcontextprotocol/inspector`) at `http://localhost:8080/mcp`.

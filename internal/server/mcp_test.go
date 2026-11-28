@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -284,5 +285,61 @@ func TestQRPage(t *testing.T) {
 	resp, _ = do(t, http.DefaultClient, "GET", ts.URL+"/splits/nope/qr", "")
 	if resp.StatusCode != 404 {
 		t.Errorf("missing split qr: %d", resp.StatusCode)
+	}
+}
+
+func TestMCPApp(t *testing.T) {
+	ts := newTestServer(t)
+	cs := mcpSession(t, ts.URL)
+
+	tools, err := cs.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range tools.Tools {
+		ui, _ := tool.Meta["ui"].(map[string]any)
+		if ui["resourceUri"] != mcpAppURI || tool.Meta["ui/resourceUri"] != mcpAppURI {
+			t.Errorf("%s _meta = %v", tool.Name, tool.Meta)
+		}
+	}
+
+	read, err := cs.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: mcpAppURI})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := read.Contents[0]
+	if c.MIMEType != "text/html;profile=mcp-app" || !strings.Contains(c.Text, "ui/initialize") {
+		t.Errorf("resource: %s %.100s", c.MIMEType, c.Text)
+	}
+	csp, _ := c.Meta["ui"].(map[string]any)["csp"].(map[string]any)
+	if fmt.Sprint(csp["resourceDomains"]) != "["+testOptions.PublicURL+"]" {
+		t.Errorf("csp = %v", csp)
+	}
+
+	// Each tool's result carries the share link's QR code for the card, and
+	// still has the JSON text content for the model.
+	created := mustCall(t, cs, "create_split", dinner)
+	for _, tc := range []struct {
+		tool string
+		args any
+	}{
+		{"create_split", dinner},
+		{"update_split", with(dinner, "split_id", created.SplitID, "edit_token", created.EditToken)},
+		{"get_split", map[string]any{"split_id": created.SplitID}},
+	} {
+		res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: tc.tool, Arguments: tc.args})
+		if err != nil || res.IsError {
+			t.Fatalf("%s: %v %v", tc.tool, err, res)
+		}
+		svg, _ := res.Meta[qrSVGMetaKey].(string)
+		if !strings.HasPrefix(svg, "<svg") {
+			t.Errorf("%s: _meta = %.100v", tc.tool, res.Meta)
+		}
+		if len(res.Content) != 1 || !strings.Contains(res.Content[0].(*mcp.TextContent).Text, `"share_url"`) {
+			t.Errorf("%s: content = %v", tc.tool, res.Content)
+		}
+		if strings.Contains(res.Content[0].(*mcp.TextContent).Text, "<svg") {
+			t.Errorf("%s: the QR code is in the model's content", tc.tool)
+		}
 	}
 }
