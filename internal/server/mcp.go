@@ -29,16 +29,16 @@ const maxMCPBodyBytes = 1 << 20
 // Each tool names the card's ui:// resource; the host shows it in an iframe and
 // sends it the tool result. The card is a React app (web/src/mcp-app) that
 // the frontend build inlines into one file, web/dist/mcp-app.html. It changes
-// assignments through assign_item, a tool only the card can call.
+// assignments through assign_items, a tool only the card can call.
 const (
-	mcpAppURI      = "ui://split/split-card-v2.html"
+	mcpAppURI      = "ui://split/split-card-v3.html"
 	mcpAppMIMEType = "text/html;profile=mcp-app"
 	mcpAppFile     = "mcp-app.html"
 )
 
 // mcpAppOldURIs are earlier URIs of the card. Chats that already show a card
 // may read them again, so they serve the current card too.
-var mcpAppOldURIs = []string{"ui://split/split-card.html"}
+var mcpAppOldURIs = []string{"ui://split/split-card.html", "ui://split/split-card-v2.html"}
 
 // mcpAppToolMeta links a tool to the card. "ui/resourceUri" is the older
 // spelling, for hosts that predate _meta.ui.
@@ -78,13 +78,25 @@ type updateSplitInput struct {
 	splitInput
 }
 
-type assignItemInput struct {
-	SplitID   string   `json:"split_id"`
-	EditToken string   `json:"edit_token"`
+type assignItemsInput struct {
+	SplitID   string       `json:"split_id"`
+	EditToken string       `json:"edit_token"`
+	Changes   []assignment `json:"changes" jsonschema:"the items to change, each at most once"`
+}
+
+type assignment struct {
 	ItemIndex int      `json:"item_index" jsonschema:"the item's position in items, from 0"`
 	ItemName  string   `json:"item_name" jsonschema:"the item's name, to check that the split hasn't changed"`
 	Current   []string `json:"current_splitters" jsonschema:"the item's splitters as the card last saw them, to check that no one else has changed them"`
 	Splitters []string `json:"splitters" jsonschema:"everyone who shared the item"`
+}
+
+// assignItemInput is one change, as earlier cards (which hosts may have
+// cached) send it to assign_item.
+type assignItemInput struct {
+	SplitID   string `json:"split_id"`
+	EditToken string `json:"edit_token"`
+	assignment
 }
 
 type getSplitInput struct {
@@ -163,15 +175,24 @@ func (s *Server) mcpHandler() http.Handler {
 	}, s.toolGetSplit)
 
 	if hasApp {
+		// Hosts that support MCP Apps offer these to the card, not the model.
+		// (Other clients list them like any tool; they need the edit token.)
+		appOnly := mcp.Meta{"ui": map[string]any{"visibility": []string{"app"}}}
+		mcp.AddTool(srv, &mcp.Tool{
+			Name:  "assign_items",
+			Title: "Assign items",
+			Description: "Set who shared some of a split's items. Only the split's card calls this, when the user taps " +
+				"names on items.",
+			Annotations: &mcp.ToolAnnotations{Title: "Assign items", DestructiveHint: &no, IdempotentHint: true, OpenWorldHint: &no},
+			Meta:        appOnly,
+		}, s.toolAssignItems)
 		mcp.AddTool(srv, &mcp.Tool{
 			Name:  "assign_item",
 			Title: "Assign item",
 			Description: "Set who shared one item of a split. Only the split's card calls this, when the user taps " +
 				"names on an item.",
 			Annotations: &mcp.ToolAnnotations{Title: "Assign item", DestructiveHint: &no, IdempotentHint: true, OpenWorldHint: &no},
-			// Hosts that support MCP Apps offer it to the card, not the model.
-			// (Other clients list it like any tool; it needs the edit token.)
-			Meta: mcp.Meta{"ui": map[string]any{"visibility": []string{"app"}}},
+			Meta:        appOnly,
 		}, s.toolAssignItem)
 
 		for _, uri := range append([]string{mcpAppURI}, mcpAppOldURIs...) {
@@ -240,24 +261,46 @@ func (s *Server) toolGetSplit(ctx context.Context, _ *mcp.CallToolRequest, in ge
 	return nil, res, nil
 }
 
+// toolAssignItems applies all of the card's changes or, if any item isn't as
+// the card showed it, none of them. The card batches the taps it saves.
+func (s *Server) toolAssignItems(ctx context.Context, _ *mcp.CallToolRequest, in assignItemsInput) (*mcp.CallToolResult, splitResult, error) {
+	return s.assign(ctx, "assign_items", in.SplitID, in.EditToken, in.Changes)
+}
+
 func (s *Server) toolAssignItem(ctx context.Context, _ *mcp.CallToolRequest, in assignItemInput) (*mcp.CallToolResult, splitResult, error) {
-	id := parseSplitID(in.SplitID)
+	return s.assign(ctx, "assign_item", in.SplitID, in.EditToken, []assignment{in.assignment})
+}
+
+func (s *Server) assign(ctx context.Context, tool, splitID, editToken string, changes []assignment) (*mcp.CallToolResult, splitResult, error) {
+	if len(changes) == 0 {
+		return nil, splitResult{}, errors.New("no changes")
+	}
+	id := parseSplitID(splitID)
 	split, err := s.splits.Get(ctx, id)
 	if err != nil {
-		return nil, splitResult{}, s.toolError("assign_item", err)
+		return nil, splitResult{}, s.toolError(tool, err)
 	}
 	d, err := splits.ParseData(split.Data)
 	if err != nil {
 		return nil, splitResult{}, errors.New("this split's data couldn't be read")
 	}
-	// The card may be showing an old version of the split (the model, or
-	// another card, may have changed it since): only change the item if it's
-	// still as the card showed it.
-	if in.ItemIndex < 0 || in.ItemIndex >= len(d.Items) || d.Items[in.ItemIndex].Name != strings.TrimSpace(in.ItemName) ||
-		!slices.Equal(d.Items[in.ItemIndex].Splitters, trimAll(in.Current)) {
-		return nil, splitResult{}, errors.New("the split has changed since this card loaded it; reload it")
+	var names []string
+	seen := map[int]bool{}
+	for _, c := range changes {
+		if seen[c.ItemIndex] {
+			return nil, splitResult{}, fmt.Errorf("item %d is changed twice", c.ItemIndex)
+		}
+		seen[c.ItemIndex] = true
+		// The card may be showing an old version of the split (the model, or
+		// another card, may have changed it since): only change the items if
+		// they're still as the card showed them.
+		if c.ItemIndex < 0 || c.ItemIndex >= len(d.Items) || d.Items[c.ItemIndex].Name != strings.TrimSpace(c.ItemName) ||
+			!slices.Equal(d.Items[c.ItemIndex].Splitters, trimAll(c.Current)) {
+			return nil, splitResult{}, errors.New("the split has changed since this card loaded it; reload it")
+		}
+		d.Items[c.ItemIndex].Splitters = trimAll(c.Splitters)
+		names = append(names, d.Items[c.ItemIndex].Name)
 	}
-	d.Items[in.ItemIndex].Splitters = trimAll(in.Splitters)
 	if err := d.Validate(); err != nil {
 		return nil, splitResult{}, err
 	}
@@ -265,11 +308,11 @@ func (s *Server) toolAssignItem(ctx context.Context, _ *mcp.CallToolRequest, in 
 	if err != nil {
 		return nil, splitResult{}, err
 	}
-	if err := s.splits.UpdateWithToken(ctx, id, in.EditToken, string(b)); err != nil {
-		return nil, splitResult{}, s.toolError("assign_item", err)
+	if err := s.splits.UpdateWithToken(ctx, id, editToken, string(b)); err != nil {
+		return nil, splitResult{}, s.toolError(tool, err)
 	}
 	res := s.result(id, d)
-	res.Message = "Updated who had " + d.Items[in.ItemIndex].Name + "."
+	res.Message = "Updated who had " + strings.Join(names, ", ") + "."
 	return nil, res, nil
 }
 

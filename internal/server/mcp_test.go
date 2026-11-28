@@ -314,16 +314,16 @@ func TestMCPApp(t *testing.T) {
 	for _, tool := range tools.Tools {
 		names = append(names, tool.Name)
 		ui, _ := tool.Meta["ui"].(map[string]any)
-		if tool.Name == "assign_item" {
-			// Only the card may call it.
+		if tool.Name == "assign_item" || tool.Name == "assign_items" {
+			// Only the card may call them.
 			if fmt.Sprint(ui["visibility"]) != "[app]" || ui["resourceUri"] != nil {
-				t.Errorf("assign_item _meta = %v", tool.Meta)
+				t.Errorf("%s _meta = %v", tool.Name, tool.Meta)
 			}
 		} else if ui["resourceUri"] != mcpAppURI || tool.Meta["ui/resourceUri"] != mcpAppURI {
 			t.Errorf("%s _meta = %v", tool.Name, tool.Meta)
 		}
 	}
-	if got := strings.Join(names, ","); got != "assign_item,create_split,get_split,update_split" {
+	if got := strings.Join(names, ","); got != "assign_item,assign_items,create_split,get_split,update_split" {
 		t.Errorf("tools = %s", got)
 	}
 
@@ -383,5 +383,46 @@ func TestMCPAssignItem(t *testing.T) {
 		if !strings.Contains(errText, tc.want) {
 			t.Errorf("assign(%d, %s, %v): error = %q, want %q", tc.index, tc.name, tc.splitters, errText, tc.want)
 		}
+	}
+}
+
+func TestMCPAssignItems(t *testing.T) {
+	cs := mcpAppSession(t)
+	created := mustCall(t, cs, "create_split", dinner)
+	assign := func(changes ...map[string]any) (splitResult, string) {
+		return call(t, cs, "assign_items", map[string]any{
+			"split_id": created.SplitID, "edit_token": created.EditToken, "changes": changes,
+		})
+	}
+	change := func(index int, name string, current, splitters []string) map[string]any {
+		return map[string]any{"item_index": index, "item_name": name, "current_splitters": current, "splitters": splitters}
+	}
+
+	// Pizza goes to just alice and Beer to alice and bob, in one call.
+	res, errText := assign(
+		change(0, "Pizza", []string{"alice", "bob"}, []string{"alice"}),
+		change(1, "Beer", []string{"bob"}, []string{"alice", "bob"}),
+	)
+	if errText != "" {
+		t.Fatal(errText)
+	}
+	// alice 20+5, bob 5, scaled by 36/30.
+	if got := owesMap(res); got["alice"] != 30 || got["bob"] != 6 {
+		t.Errorf("owes = %v", got)
+	}
+
+	// If one change is out of date, none are made.
+	for _, changes := range [][]map[string]any{
+		{change(0, "Pizza", []string{"alice"}, []string{"bob"}), change(1, "Beer", []string{"bob"}, []string{"alice"})},
+		{change(0, "Pizza", []string{"alice"}, []string{"bob"}), change(0, "Pizza", []string{"bob"}, []string{"alice"})},
+		{},
+	} {
+		if _, errText := assign(changes...); errText == "" {
+			t.Errorf("assign(%v) succeeded", changes)
+		}
+	}
+	got := mustCall(t, cs, "get_split", map[string]any{"split_id": created.SplitID})
+	if fmt.Sprint(got.Items[0].Splitters) != "[alice]" || fmt.Sprint(got.Items[1].Splitters) != "[alice bob]" {
+		t.Errorf("after failed assigns: %+v", got.Items)
 	}
 }
