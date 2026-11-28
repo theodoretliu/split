@@ -1,7 +1,4 @@
-# See https://git-scm.com/docs/gitattributes for more about git attribute files.
-
-# Mark the database schema as having been generated.
-db/schema.rb linguist-generated
-
-# Mark any vendored files as having been vendored.
-vendor/* linguist-vendored
+# sqlc output is generated from internal/db/{schema,queries}.sql
+internal/db/*.sql.go linguist-generated
+internal/db/db.go linguist-generated
+internal/db/models.go linguist-generated
