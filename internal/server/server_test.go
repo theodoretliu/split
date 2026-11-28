@@ -26,6 +26,20 @@ func newTestServer(t *testing.T) *httptest.Server {
 }
 
 func newTestServerDB(t *testing.T) (*httptest.Server, *sql.DB) {
+	return newTestServerFS(t, testStatic())
+}
+
+// testStatic stands in for the built frontend (web/dist).
+func testStatic() fstest.MapFS {
+	return fstest.MapFS{
+		"index.html":         {Data: []byte("<div id=react></div>")},
+		"404.html":           {Data: []byte("not found page")},
+		"robots.txt":         {Data: []byte("User-agent: *")},
+		"assets/index-ab.js": {Data: []byte("console.log(1)")},
+	}
+}
+
+func newTestServerFS(t *testing.T, static fstest.MapFS) (*httptest.Server, *sql.DB) {
 	t.Helper()
 	conn, err := db.Open(t.Context(), filepath.Join(t.TempDir(), "test.sqlite"))
 	if err != nil {
@@ -33,12 +47,6 @@ func newTestServerDB(t *testing.T) (*httptest.Server, *sql.DB) {
 	}
 	t.Cleanup(func() { conn.Close() })
 	cookies, _ := signedcookie.New([]byte("test-secret-test-secret-test-secret"))
-	static := fstest.MapFS{
-		"index.html":         {Data: []byte("<div id=react></div>")},
-		"404.html":           {Data: []byte("not found page")},
-		"robots.txt":         {Data: []byte("User-agent: *")},
-		"assets/index-ab.js": {Data: []byte("console.log(1)")},
-	}
 	ts := httptest.NewServer(New(conn, cookies, static, slog.New(slog.DiscardHandler), testOptions).Routes())
 	t.Cleanup(ts.Close)
 	return ts, conn

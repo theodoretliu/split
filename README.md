@@ -84,10 +84,19 @@ the data shape and how the math works.
 
 It is also an [MCP App](https://modelcontextprotocol.io/extensions/apps): on
 hosts that support it, each tool's result shows in the chat as a card with the
-QR code of the share link and what each person owes. The tools name the card's
-resource (`ui://split/split-card.html`, from `internal/server/mcp_app.html`), the
-host renders it in an iframe and sends it the tool result, and the result's
-`_meta` carries the QR code as SVG, which hosts aren't meant to show the model.
+QR code of the share link, what each person owes, and the items, where the user
+taps names to say who had what. The card is a small React app
+(`web/src/mcp-app`), which `vite.mcp-app.config.ts` builds into one
+self-contained file, `web/dist/mcp-app.html`. The tools name it as their
+`ui://` resource, and the host renders it in an iframe and sends it the tool
+result. Taps call `assign_item`, which hosts that support MCP Apps offer to the card
+but not the model (other clients list it like any tool; it needs the edit
+token). It changes one item's splitters if they're still what the card showed, and the card then tells the model
+what changed (`ui/update-model-context`). Cards made by `create_split` or
+`update_split` can edit (they have the edit token); `get_split` cards can't.
+Without a built card (e.g. `go test`), the tools don't link to one. To try
+the card, `bin/dev` rebuilds it as it changes, and the Go server reads it from
+`web/dist` in development.
 
 `/mcp` 404s on the site's host, and the
 MCP host serves only `/mcp` and `/healthz`, redirecting other pages to the

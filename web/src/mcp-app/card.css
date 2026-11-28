@@ -1,0 +1,195 @@
+/* Colours, fonts and radii come from the host's CSS variables when it sends
+   them, with these as fallbacks. */
+:root {
+  color-scheme: light dark;
+  --fg: var(--color-text-primary, #111);
+  --muted: var(--color-text-secondary, #5f5f5f);
+  --border: var(--color-border-secondary, #e2e2e2);
+  --chip-bg: var(--color-background-secondary, #f2f2f2);
+  --accent-bg: var(--color-background-inverse, #111);
+  --accent-fg: var(--color-text-inverse, #fff);
+  --danger: var(--color-text-warning, #9a5b00);
+}
+[data-theme="dark"] {
+  --fg: var(--color-text-primary, #f2f2f2);
+  --muted: var(--color-text-secondary, #a8a8a8);
+  --border: var(--color-border-secondary, #3a3a3a);
+  --chip-bg: var(--color-background-secondary, #2a2a2a);
+  --accent-bg: var(--color-background-inverse, #f2f2f2);
+  --accent-fg: var(--color-text-inverse, #111);
+  --danger: var(--color-text-warning, #e0a43a);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    --fg: var(--color-text-primary, #f2f2f2);
+    --muted: var(--color-text-secondary, #a8a8a8);
+    --border: var(--color-border-secondary, #3a3a3a);
+    --chip-bg: var(--color-background-secondary, #2a2a2a);
+    --accent-bg: var(--color-background-inverse, #f2f2f2);
+    --accent-fg: var(--color-text-inverse, #111);
+    --danger: var(--color-text-warning, #e0a43a);
+  }
+}
+
+html,
+body {
+  margin: 0;
+  background: transparent;
+}
+body {
+  color: var(--fg);
+  font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
+  font-size: var(--font-text-sm-size, 0.875rem);
+  line-height: 1.4;
+}
+#root {
+  padding: 16px;
+}
+h1,
+h2,
+p,
+ul {
+  margin: 0;
+}
+ul {
+  padding: 0;
+  list-style: none;
+}
+button {
+  font: inherit;
+  cursor: pointer;
+}
+button:disabled {
+  cursor: default;
+}
+.muted {
+  color: var(--muted);
+  font-weight: normal;
+}
+.status {
+  text-align: center;
+  color: var(--muted);
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+header h1 {
+  font-size: var(--font-heading-sm-size, 1.125rem);
+  font-weight: var(--font-weight-semibold, 600);
+}
+
+.share {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  align-items: center;
+}
+/* The code stays black on white, with a quiet zone, in every theme. */
+.qr {
+  flex: none;
+  padding: 14px;
+  background: #fff;
+  border-radius: var(--border-radius-lg, 12px);
+  line-height: 0;
+}
+.share-side {
+  flex: 1 1 160px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-items: flex-start;
+}
+.owes {
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: opacity 0.15s;
+}
+.owes.stale {
+  opacity: 0.5;
+}
+.owes li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+.owes b {
+  font-weight: var(--font-weight-semibold, 600);
+  font-variant-numeric: tabular-nums;
+}
+.primary {
+  padding: 7px 16px;
+  border: 0;
+  border-radius: var(--border-radius-full, 999px);
+  background: var(--accent-bg);
+  color: var(--accent-fg);
+  font-weight: var(--font-weight-medium, 500);
+}
+
+.items {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.items h2 {
+  font-size: inherit;
+  font-weight: var(--font-weight-semibold, 600);
+}
+.item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.item-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+.item-head .muted {
+  font-variant-numeric: tabular-nums;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.chip {
+  padding: 4px 11px;
+  border: 1px solid var(--border);
+  border-radius: var(--border-radius-full, 999px);
+  background: transparent;
+  color: var(--muted);
+}
+.chip[aria-pressed="true"] {
+  border-color: var(--accent-bg);
+  background: var(--accent-bg);
+  color: var(--accent-fg);
+}
+.chip:disabled[aria-pressed="false"] {
+  opacity: 0.55;
+}
+.chip.all {
+  border-style: dashed;
+}
+.chip:focus-visible,
+.primary:focus-visible {
+  outline: 2px solid var(--color-ring-primary, #3b82f6);
+  outline-offset: 2px;
+}
+
+.warnings {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--danger);
+  font-size: var(--font-text-xs-size, 0.75rem);
+}
+.footnote {
+  font-size: var(--font-text-xs-size, 0.75rem);
+}

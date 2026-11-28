@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -108,6 +109,12 @@ func TestMCPInitializeAndListTools(t *testing.T) {
 	}
 	if got := strings.Join(names, ","); got != "create_split,get_split,update_split" {
 		t.Errorf("tools = %s", got)
+	}
+	// The frontend here wasn't built with the MCP App card, so there's none.
+	for _, tool := range tools.Tools {
+		if tool.Meta != nil {
+			t.Errorf("%s _meta = %v", tool.Name, tool.Meta)
+		}
 	}
 }
 
@@ -288,58 +295,93 @@ func TestQRPage(t *testing.T) {
 	}
 }
 
-func TestMCPApp(t *testing.T) {
-	ts := newTestServer(t)
-	cs := mcpSession(t, ts.URL)
+const testCard = "<!doctype html><title>card</title>"
 
+func mcpAppSession(t *testing.T) *mcp.ClientSession {
+	static := testStatic()
+	static["mcp-app.html"] = &fstest.MapFile{Data: []byte(testCard)}
+	ts, _ := newTestServerFS(t, static)
+	return mcpSession(t, ts.URL)
+}
+
+func TestMCPApp(t *testing.T) {
+	cs := mcpAppSession(t)
 	tools, err := cs.ListTools(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	var names []string
 	for _, tool := range tools.Tools {
+		names = append(names, tool.Name)
 		ui, _ := tool.Meta["ui"].(map[string]any)
-		if ui["resourceUri"] != mcpAppURI || tool.Meta["ui/resourceUri"] != mcpAppURI {
+		if tool.Name == "assign_item" {
+			// Only the card may call it.
+			if fmt.Sprint(ui["visibility"]) != "[app]" || ui["resourceUri"] != nil {
+				t.Errorf("assign_item _meta = %v", tool.Meta)
+			}
+		} else if ui["resourceUri"] != mcpAppURI || tool.Meta["ui/resourceUri"] != mcpAppURI {
 			t.Errorf("%s _meta = %v", tool.Name, tool.Meta)
 		}
 	}
-
-	read, err := cs.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: mcpAppURI})
-	if err != nil {
-		t.Fatal(err)
-	}
-	c := read.Contents[0]
-	if c.MIMEType != "text/html;profile=mcp-app" || !strings.Contains(c.Text, "ui/initialize") {
-		t.Errorf("resource: %s %.100s", c.MIMEType, c.Text)
-	}
-	csp, _ := c.Meta["ui"].(map[string]any)["csp"].(map[string]any)
-	if fmt.Sprint(csp["resourceDomains"]) != "["+testOptions.PublicURL+"]" {
-		t.Errorf("csp = %v", csp)
+	if got := strings.Join(names, ","); got != "assign_item,create_split,get_split,update_split" {
+		t.Errorf("tools = %s", got)
 	}
 
-	// Each tool's result carries the share link's QR code for the card, and
-	// still has the JSON text content for the model.
+	// The card is served at its URI and at the URIs of earlier versions.
+	for _, uri := range append([]string{mcpAppURI}, mcpAppOldURIs...) {
+		read, err := cs.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: uri})
+		if err != nil {
+			t.Fatalf("%s: %v", uri, err)
+		}
+		c := read.Contents[0]
+		if c.URI != uri || c.MIMEType != "text/html;profile=mcp-app" || c.Text != testCard {
+			t.Errorf("%s: %s %s %.100s", uri, c.URI, c.MIMEType, c.Text)
+		}
+	}
+}
+
+func TestMCPAssignItem(t *testing.T) {
+	cs := mcpAppSession(t)
 	created := mustCall(t, cs, "create_split", dinner)
+	// Pizza goes from alice and bob to just alice; Beer is untouched.
+	res, errText := call(t, cs, "assign_item", map[string]any{
+		"split_id": created.SplitID, "edit_token": created.EditToken,
+		"item_index": 0, "item_name": "Pizza", "current_splitters": []string{"alice", "bob"}, "splitters": []string{"alice"},
+	})
+	if errText != "" {
+		t.Fatal(errText)
+	}
+	if got := owesMap(res); got["alice"] != 24 || got["bob"] != 12 {
+		t.Errorf("owes = %v", got)
+	}
+	got := mustCall(t, cs, "get_split", map[string]any{"split_id": created.SplitID})
+	if len(got.Items) != 2 || got.Items[0].Name != "Pizza" || *got.Items[0].Price != 20 || fmt.Sprint(got.Items[0].Splitters) != "[alice]" ||
+		got.Items[1].Name != "Beer" || *got.Items[1].Price != 10 || fmt.Sprint(got.Items[1].Splitters) != "[bob]" ||
+		got.Description != "Dinner" || got.Venmo != "alice" || *got.Total != 36 {
+		t.Errorf("after assign: %+v", got)
+	}
+
 	for _, tc := range []struct {
-		tool string
-		args any
+		index     int
+		name      string
+		current   []string
+		splitters []string
+		token     string
+		want      string
 	}{
-		{"create_split", dinner},
-		{"update_split", with(dinner, "split_id", created.SplitID, "edit_token", created.EditToken)},
-		{"get_split", map[string]any{"split_id": created.SplitID}},
+		{1, "Pizza", []string{"alice"}, []string{"bob"}, created.EditToken, "has changed"}, // the card's item is out of date
+		{5, "Pizza", []string{"alice"}, []string{"bob"}, created.EditToken, "has changed"}, // no such item
+		// Someone else changed Pizza (to just alice) since the card loaded it.
+		{0, "Pizza", []string{"alice", "bob"}, []string{"alice", "bob"}, created.EditToken, "has changed"},
+		{0, "Pizza", []string{"alice"}, []string{"carol"}, created.EditToken, "isn't one of the splitters"},
+		{0, "Pizza", []string{"alice"}, []string{"bob"}, "wrong", "wrong edit_token"},
 	} {
-		res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: tc.tool, Arguments: tc.args})
-		if err != nil || res.IsError {
-			t.Fatalf("%s: %v %v", tc.tool, err, res)
-		}
-		svg, _ := res.Meta[qrSVGMetaKey].(string)
-		if !strings.HasPrefix(svg, "<svg") {
-			t.Errorf("%s: _meta = %.100v", tc.tool, res.Meta)
-		}
-		if len(res.Content) != 1 || !strings.Contains(res.Content[0].(*mcp.TextContent).Text, `"share_url"`) {
-			t.Errorf("%s: content = %v", tc.tool, res.Content)
-		}
-		if strings.Contains(res.Content[0].(*mcp.TextContent).Text, "<svg") {
-			t.Errorf("%s: the QR code is in the model's content", tc.tool)
+		_, errText := call(t, cs, "assign_item", map[string]any{
+			"split_id": created.SplitID, "edit_token": tc.token,
+			"item_index": tc.index, "item_name": tc.name, "current_splitters": tc.current, "splitters": tc.splitters,
+		})
+		if !strings.Contains(errText, tc.want) {
+			t.Errorf("assign(%d, %s, %v): error = %q, want %q", tc.index, tc.name, tc.splitters, errText, tc.want)
 		}
 	}
 }
