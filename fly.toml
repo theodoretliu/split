@@ -1,55 +1,45 @@
-# fly.toml file generated for split-rails on 2022-11-15T00:24:53-08:00
-
+# Deployed with ./deploy (see README). The app name predates the Go rewrite.
 app = "split-rails"
-kill_signal = "SIGINT"
+kill_signal = "SIGTERM"
 kill_timeout = 5
-processes = []
-
-[mounts]
-  source="split_volume"
-  destination="/mnt/split_volume"
 
 [build]
-  [build.args]
-    BUILD_COMMAND = "bin/rails fly:build"
-    SERVER_COMMAND = "bin/rails fly:server"
-
-[deploy]
-  release_command = "bin/rails fly:release"
+  dockerfile = "Dockerfile"
 
 [env]
   PORT = "8080"
+  # The SQLite database created by the Rails app, used in place.
+  DATABASE_PATH = "/mnt/split_volume/production.sqlite"
+
+[mounts]
+  source = "split_volume"
+  destination = "/mnt/split_volume"
 
 [experimental]
-  allowed_public_ports = []
   auto_rollback = true
 
 [[services]]
-  http_checks = []
   internal_port = 8080
   processes = ["app"]
   protocol = "tcp"
-  script_checks = []
+
   [services.concurrency]
+    type = "connections"
     hard_limit = 25
     soft_limit = 20
-    type = "connections"
 
   [[services.ports]]
-    force_https = true
-    handlers = ["http"]
     port = 80
+    handlers = ["http"]
+    force_https = true
 
   [[services.ports]]
-    handlers = ["tls", "http"]
     port = 443
+    handlers = ["tls", "http"]
 
-  [[services.tcp_checks]]
-    grace_period = "1s"
+  [[services.http_checks]]
     interval = "15s"
-    restart_limit = 0
     timeout = "2s"
-
-[[statics]]
-  guest_path = "/app/public"
-  url_prefix = "/"
+    grace_period = "5s"
+    method = "get"
+    path = "/healthz"

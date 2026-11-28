@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Checks ./deploy runs before shipping. Fails fast if anything is off.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+echo "go vet + go test"
+go vet ./...
+go test ./...
+
+echo "sqlc generated code is up to date"
+go tool sqlc diff -f sqlc.yaml
+
+echo "frontend typecheck"
+(cd web && [ -d node_modules ] || npm ci) && (cd web && npm run --silent typecheck)

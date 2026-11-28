@@ -1,16 +1,52 @@
-#!/usr/bin/env sh
+#!/usr/bin/env bash
+#
+# Run the stack locally: the Go API on :8080 (rebuilt when .go/.sql files
+# change) and the Vite dev server on :5173 with hot reload, which proxies API
+# calls to Go. Open http://localhost:5173.
+#
+# Data lives in ./data/development.sqlite. To try a copy of production data:
+#   fly ssh sftp get -a split-rails /mnt/split_volume/production.sqlite data/development.sqlite
+set -euo pipefail
+cd "$(dirname "$0")/.."
 
-if ! gem list foreman -i --silent; then
-  echo "Installing foreman..."
-  gem install foreman
-fi
+export SPLIT_ENV=development
+export PORT="${PORT:-8080}"
+export DATABASE_PATH="${DATABASE_PATH:-data/development.sqlite}"
+export SPLIT_BACKEND_URL="http://localhost:$PORT"
 
-# Default to port 3000 if not specified
-export PORT="${PORT:-3000}"
+[ -d web/node_modules ] || (cd web && npm install)
 
-# Let the debug gem allow remote connections,
-# but avoid loading until `debugger` is called
-export RUBY_DEBUG_OPEN="true"
-export RUBY_DEBUG_LAZY="true"
+pids=()
+cleanup() {
+  trap - EXIT INT TERM
+  kill "${pids[@]}" 2>/dev/null || true
+  [ -n "${server_pid:-}" ] && kill "$server_pid" 2>/dev/null || true
+  wait 2>/dev/null || true
+}
+trap cleanup EXIT INT TERM
 
-exec foreman start -f Procfile.dev "$@"
+(cd web && exec npm run dev -- --clearScreen false) &
+vite_pid=$!
+pids+=($vite_pid)
+
+# Rebuild and restart the Go server whenever Go or SQL sources change.
+fingerprint() { find . -path ./web/node_modules -prune -o \( -name '*.go' -o -name '*.sql' -o -name go.mod \) -type f -print0 | xargs -0 stat -f '%m %N' | sort | shasum; }
+server_pid=""
+last=""
+while kill -0 "$vite_pid" 2>/dev/null; do
+  current="$(fingerprint)"
+  if [ "$current" != "$last" ]; then
+    last="$current"
+    [ -n "$server_pid" ] && { kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; }
+    if go build -o bin/split .; then
+      ./bin/split &
+      server_pid=$!
+    else
+      echo "bin/dev: build failed; waiting for changes" >&2
+      server_pid=""
+    fi
+  fi
+  sleep 1
+done
+echo "bin/dev: vite exited" >&2
+exit 1

@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+#
+# Deploy split.theodoretliu.com (Fly app "split-rails") from this machine.
+#
+#   ./deploy                 snapshot the DB volume, build, deploy, smoke test
+#   ./deploy --build-only    build the image on Fly's builder, don't release it
+#   ./deploy --local         build with the local Docker daemon instead of Fly's builder
+#   ./deploy --no-snapshot   skip the pre-deploy volume snapshot
+#   ./deploy --allow-dirty   deploy even with uncommitted changes
+#   ./deploy -y              don't ask for confirmation
+#
+# Rollback: the script prints the previous image before deploying; redeploy it with
+#   fly deploy -a split-rails --image <previous image>
+set -euo pipefail
+
+APP="split-rails"
+VOLUME_NAME="split_volume"
+URL="https://split.theodoretliu.com"
+
+build_only=0 local_build=0 snapshot=1 allow_dirty=0 assume_yes=0
+for arg in "$@"; do
+  case "$arg" in
+    --build-only) build_only=1 ;;
+    --local) local_build=1 ;;
+    --no-snapshot) snapshot=0 ;;
+    --allow-dirty) allow_dirty=1 ;;
+    -y | --yes) assume_yes=1 ;;
+    -h | --help) sed -n '3,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "unknown option: $arg (see --help)" >&2; exit 2 ;;
+  esac
+done
+
+cd "$(dirname "$0")"
+
+step() { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
+die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
+
+# flyctl's installer puts it in ~/.fly/bin without always adding it to PATH.
+if ! command -v fly >/dev/null 2>&1; then
+  [ -x "$HOME/.fly/bin/fly" ] || die "flyctl not found; install it from https://fly.io/docs/flyctl/install/"
+  PATH="$HOME/.fly/bin:$PATH"
+fi
+command -v jq >/dev/null 2>&1 || die "jq is required"
+
+fly auth whoami >/dev/null 2>&1 || die "not logged in to Fly; run: fly auth login"
+
+sha="$(git rev-parse --short HEAD)"
+branch="$(git rev-parse --abbrev-ref HEAD)"
+label="git-$sha"
+if [ -n "$(git status --porcelain)" ]; then
+  [ "$allow_dirty" = 1 ] || die "working tree has uncommitted changes (fly deploys the working tree, not HEAD); commit them or pass --allow-dirty"
+  label="$label-dirty-$(date -u +%Y%m%d%H%M%S)"
+fi
+
+if [ -x ./bin/predeploy ]; then
+  step "Running pre-deploy checks"
+  ./bin/predeploy
+fi
+
+builder=(--remote-only)
+[ "$local_build" = 1 ] && builder=(--local-only)
+
+if [ "$build_only" = 1 ]; then
+  step "Building $label ($branch) without deploying"
+  fly deploy -a "$APP" --build-only "${builder[@]}" --image-label "$label"
+  exit 0
+fi
+
+# The server signs the user_id cookie (which decides who may edit a split) with
+# COOKIE_SECRET and won't boot without it.
+if ! fly secrets list -a "$APP" --json | jq -e 'any(.[]; .name == "COOKIE_SECRET")' >/dev/null; then
+  die "the $APP app has no COOKIE_SECRET secret; set one with:
+  fly secrets set -a $APP --stage COOKIE_SECRET=\"\$(openssl rand -hex 32)\""
+fi
+
+previous_image="$(fly releases -a "$APP" --image --json | jq -r '[.[] | select(.Status == "complete")][0].ImageRef // empty')"
+
+cat <<EOF
+
+  app:       $APP
+  commit:    $sha ($branch)
+  image tag: $label
+  previous:  ${previous_image:-unknown}
+EOF
+
+if [ "$assume_yes" != 1 ]; then
+  printf '\nDeploy to production? [y/N] '
+  read -r answer
+  [[ "$answer" =~ ^[Yy]$ ]] || { echo "aborted"; exit 1; }
+fi
+
+if [ "$snapshot" = 1 ]; then
+  step "Snapshotting volume $VOLUME_NAME"
+  volume_id="$(fly volumes list -a "$APP" --json | jq -r --arg n "$VOLUME_NAME" '[.[] | select(.name == $n)][0].id // empty')"
+  [ -n "$volume_id" ] || die "volume $VOLUME_NAME not found"
+  fly volumes snapshots create "$volume_id" -a "$APP"
+fi
+
+step "Deploying $label"
+fly deploy -a "$APP" "${builder[@]}" --image-label "$label"
+
+# /healthz rather than /: every GET / creates a new split.
+step "Smoke testing $URL/healthz"
+status=""
+for _ in 1 2 3 4 5 6; do
+  status="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$URL/healthz" || true)"
+  [ "$status" = 200 ] && break
+  sleep 5
+done
+if [ "$status" != 200 ]; then
+  printf '\033[1;31mSmoke test failed:\033[0m GET %s/healthz returned %s (expected 200)\n' "$URL" "${status:-no response}" >&2
+  [ -n "$previous_image" ] && echo "Roll back with: fly deploy -a $APP --image $previous_image" >&2
+  exit 1
+fi
+
+printf '\n\033[1;32mDeployed %s to %s\033[0m\n' "$label" "$URL"
+[ -n "$previous_image" ] && echo "Roll back with: fly deploy -a $APP --image $previous_image"
