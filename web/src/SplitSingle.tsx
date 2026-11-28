@@ -1,7 +1,7 @@
 import React, { Fragment, useEffect, useState } from "react";
 import { observer } from "mobx-react";
 import { action, runInAction } from "mobx";
-import { useParams } from "react-router-dom";
+import { useMatch, useNavigate } from "react-router-dom";
 import {
   Item,
   SplitStore,
@@ -43,6 +43,7 @@ import { Code } from "./components/ui/typography";
 import QRCode from "react-qr-code";
 
 interface ListOwagesProps {
+  id: string;
   sortedSplitters: string[];
   owage: {
     owage: Record<string, number>;
@@ -51,13 +52,12 @@ interface ListOwagesProps {
   description: string;
 }
 const ListOwages = ({
+  id,
   sortedSplitters,
   owage,
   venmo,
   description,
 }: ListOwagesProps) => {
-  const { id } = useParams();
-
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
@@ -70,7 +70,8 @@ const ListOwages = ({
     }
   }, [copied]);
 
-  if (sortedSplitters.length === 0 || id === undefined) {
+  // A draft has no id (and so no share link) until its first save.
+  if (sortedSplitters.length === 0 || !id) {
     return null;
   }
 
@@ -372,6 +373,7 @@ export const SplitComp = observer(({ split }: SplitSingleImplProps) => {
           <div>Correct errors in price before continuing</div>
         ) : (
           <ListOwages
+            id={split.id}
             sortedSplitters={split.sortedSplitters}
             owage={split.owage.value}
             venmo={split.venmo}
@@ -401,17 +403,28 @@ export const SplitComp = observer(({ split }: SplitSingleImplProps) => {
   );
 });
 
-export const SplitSingle = observer(() => {
-  const { id } = useParams();
+// The editor for "/" (a new, unsaved split) and "/splits/:id". It is one
+// mounted component for both, so when a draft's first save gives it an id and
+// the URL changes to /splits/:id, the inputs keep their focus.
+export const SplitEditor = observer(() => {
+  const id = useMatch("/splits/:id")?.params.id;
+  const navigate = useNavigate();
+  const [draft] = useState(() => store.newDraft());
 
-  useEffect(
-    action(() => {
-      store.fetchSplit(id!);
-    }),
-    []
-  );
+  useEffect(() => {
+    if (id) {
+      store.fetchSplit(id);
+    }
+  }, [id]);
 
-  const split = store.getSplit(id!);
+  // Once the draft is saved, give it its permanent URL.
+  useEffect(() => {
+    if (!id && draft.id) {
+      navigate(`/splits/${draft.id}`, { replace: true });
+    }
+  }, [id, draft.id]);
+
+  const split = id ? store.getSplit(id) : draft;
 
   if (!split) {
     return null;

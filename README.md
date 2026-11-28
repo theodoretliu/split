@@ -50,7 +50,7 @@ created a split can edit it. Anyone else with the link gets it read-only.
 
 | Route | |
 | --- | --- |
-| `POST /api/splits` | create an empty split → `201 {"id"}` |
+| `POST /api/splits` | create a split, optionally with `{"data": ...}` → `201 {"id"}`. The SPA calls this on a new split's first edit |
 | `GET /api/splits/{id}` | `{"id", "data", "read_only"}` |
 | `PUT /api/splits/{id}` | `{"data": ...}` replaces the split's data → `204`, or `403` if you didn't create it |
 
@@ -59,7 +59,7 @@ created a split can edit it. Anyone else with the link gets it read-only.
 | Route | |
 | --- | --- |
 | `GET /splits/{id}`, `GET /splits/{id}/view` | the SPA (redirects home if the split doesn't exist) |
-| `GET /`, `GET /splits` | create a split and redirect to it. `?q=` imports a base64 JSON split (see `internal/server/import.go`), so these stay server-side for shared import links |
+| `GET /`, `GET /splits` | the editor for a new split, which isn't saved until its first edit, so visits (and crawlers) write nothing. With `?q=` (a base64 JSON import, see `internal/server/import.go`) the server creates the split and redirects to it |
 | `GET /assets/*` | Vite's hashed build output, cached forever |
 | `GET /healthz` | 200 when the database is reachable (Fly health check) |
 | anything else | the static 404 page (`web/public/404.html`) |

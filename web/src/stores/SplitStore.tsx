@@ -28,7 +28,18 @@ export class SplitStore {
     makeAutoObservable(this);
   }
 
+  // A split that exists only in this tab until its first edit is saved, at
+  // which point updateSplit creates it on the server and it gets an id.
+  newDraft = () => {
+    const split = new Split(this);
+    split.readOnly = false;
+    return split;
+  };
+
   fetchSplit = async (id: string) => {
+    if (this.getSplit(id)) {
+      return;
+    }
     const response = await fetch(`/api/splits/${id}`, {
       method: "GET",
       headers: { "Content-Type": "application/json" },
@@ -43,6 +54,20 @@ export class SplitStore {
   };
 
   updateSplit = async (split: Split) => {
+    if (!split.id && !split.creating) {
+      // First save of a draft creates it, with its data.
+      split.creating = this.createSplit(split);
+      await split.creating;
+      return;
+    }
+    if (split.creating) {
+      // A save made while the draft is being created waits for the id, then
+      // sends its (newer) data as a normal update.
+      await split.creating.catch(() => {});
+    }
+    if (!split.id) {
+      return; // creation failed; the next edit tries again
+    }
     await fetch(`/api/splits/${split.id}`, {
       method: "PUT",
       headers: {
@@ -52,6 +77,26 @@ export class SplitStore {
         data: split.asJSON,
       }),
     });
+  };
+
+  private createSplit = async (split: Split) => {
+    try {
+      const response = await fetch("/api/splits", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ data: split.asJSON }),
+      });
+      if (!response.ok) {
+        throw new Error(`creating split: ${response.status}`);
+      }
+      const { id } = await response.json();
+      runInAction(() => {
+        split.id = id;
+        this.splits.push(split);
+      });
+    } finally {
+      split.creating = undefined;
+    }
   };
 
   getSplit = (id: string) => {
@@ -71,9 +116,10 @@ export class Split {
   rawTotal: string = "";
 
   saveHandler: IReactionDisposer;
+  creating?: Promise<void>;
 
   constructor(store: SplitStore) {
-    makeAutoObservable(this, { store: false });
+    makeAutoObservable(this, { store: false, creating: false });
     this.store = store;
 
     this.saveHandler = reaction(

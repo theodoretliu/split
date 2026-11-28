@@ -20,11 +20,11 @@ export default defineConfig({
     port: 5173,
     strictPort: true,
     // In development Vite is the front door and serves every page itself. Only
-    // the API, and the server-side "create a split and redirect" entry points
-    // (GET / and /splits, which handle ?q= imports), go to the Go server.
+    // the API and ?q= import links (GET / or /splits with ?q=, which the Go
+    // server turns into a split and a redirect) go to the Go server.
     proxy: {
       "/api": backend,
-      "^/(splits/?)?$": backend,
+      "^/(splits/?)?\\?(.*&)?q=": backend,
     },
   },
 });

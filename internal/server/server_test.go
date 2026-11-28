@@ -1,6 +1,7 @@
 package server
 
 import (
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -18,6 +19,11 @@ import (
 )
 
 func newTestServer(t *testing.T) *httptest.Server {
+	ts, _ := newTestServerDB(t)
+	return ts
+}
+
+func newTestServerDB(t *testing.T) (*httptest.Server, *sql.DB) {
 	t.Helper()
 	conn, err := db.Open(t.Context(), filepath.Join(t.TempDir(), "test.sqlite"))
 	if err != nil {
@@ -33,7 +39,16 @@ func newTestServer(t *testing.T) *httptest.Server {
 	}
 	ts := httptest.NewServer(New(conn, cookies, static, slog.New(slog.DiscardHandler)).Routes())
 	t.Cleanup(ts.Close)
-	return ts
+	return ts, conn
+}
+
+func countSplits(t *testing.T, conn *sql.DB) int {
+	t.Helper()
+	var n int
+	if err := conn.QueryRow("SELECT count(*) FROM splits").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
 }
 
 // browser is a client with its own cookie jar that doesn't follow redirects.
@@ -77,21 +92,34 @@ func getSplit(t *testing.T, c *http.Client, base, id string) splitJSON {
 }
 
 func TestSplitLifecycle(t *testing.T) {
-	ts := newTestServer(t)
+	ts, conn := newTestServerDB(t)
 	owner, stranger := browser(t), browser(t)
 
-	// GET / creates a split and redirects to it, setting the user cookie.
-	resp, _ := do(t, owner, "GET", ts.URL+"/", "")
-	if resp.StatusCode != http.StatusFound {
-		t.Fatalf("GET / = %d, want 302", resp.StatusCode)
+	// Visiting the home page serves the editor and sets the user cookie, but
+	// writes nothing: the split is created by the SPA on its first edit.
+	for _, p := range []string{"/", "/splits"} {
+		resp, body := do(t, owner, "GET", ts.URL+p, "")
+		if resp.StatusCode != 200 || !strings.Contains(body, "react") {
+			t.Fatalf("GET %s = %d %q", p, resp.StatusCode, body)
+		}
 	}
-	loc := resp.Header.Get("Location")
-	id := strings.TrimPrefix(loc, "/splits/")
-	if !strings.HasPrefix(loc, "/splits/") || len(id) != 36 {
-		t.Fatalf("Location = %q", loc)
+	if n := countSplits(t, conn); n != 0 {
+		t.Fatalf("visiting / created %d splits", n)
 	}
-	if c := resp.Cookies(); len(c) != 1 || c[0].Name != "user_id" || !c[0].HttpOnly || c[0].MaxAge <= 0 {
+
+	// The first edit creates the split with its data.
+	resp, body := do(t, owner, "POST", ts.URL+"/api/splits", `{"data":{"splitters":["a"]}}`)
+	var created struct{ ID string }
+	json.Unmarshal([]byte(body), &created)
+	if resp.StatusCode != http.StatusCreated || len(created.ID) != 36 {
+		t.Fatalf("POST /api/splits = %d %q", resp.StatusCode, body)
+	}
+	if c := owner.Jar.Cookies(resp.Request.URL); len(c) != 1 || c[0].Name != "user_id" {
 		t.Fatalf("cookies = %v", c)
+	}
+	id := created.ID
+	if s := getSplit(t, owner, ts.URL, id); s.ReadOnly || string(s.Data) != `{"splitters":["a"]}` {
+		t.Fatalf("owner sees %+v", s)
 	}
 
 	// The SPA is served for the split's pages, and 404s for unknown splits.
@@ -113,9 +141,6 @@ func TestSplitLifecycle(t *testing.T) {
 		}
 	}
 
-	if s := getSplit(t, owner, ts.URL, id); s.ID != id || s.ReadOnly || string(s.Data) != "{}" {
-		t.Errorf("owner sees %+v", s)
-	}
 	if s := getSplit(t, stranger, ts.URL, id); !s.ReadOnly {
 		t.Errorf("stranger sees read_only = false")
 	}
@@ -146,12 +171,19 @@ func TestSplitLifecycle(t *testing.T) {
 		t.Errorf("PUT without data = %d, want 400", resp.StatusCode)
 	}
 
-	// POST /api/splits returns a new id owned by the caller.
-	resp, body := do(t, owner, "POST", ts.URL+"/api/splits", "")
-	var created struct{ ID string }
+	// POST /api/splits with no body creates an empty split; bad data is rejected.
+	resp, body = do(t, owner, "POST", ts.URL+"/api/splits", "")
 	json.Unmarshal([]byte(body), &created)
 	if resp.StatusCode != http.StatusCreated || len(created.ID) != 36 {
 		t.Fatalf("POST /api/splits = %d %q", resp.StatusCode, body)
+	}
+	if s := getSplit(t, owner, ts.URL, created.ID); s.ReadOnly || string(s.Data) != "{}" {
+		t.Errorf("empty POST created %+v", s)
+	}
+	for _, bad := range []string{`{"data":[1]}`, `{"data":"x"}`, `not json`} {
+		if resp, _ := do(t, owner, "POST", ts.URL+"/api/splits", bad); resp.StatusCode != 400 {
+			t.Errorf("POST %s = %d, want 400", bad, resp.StatusCode)
+		}
 	}
 	if resp, _ := do(t, owner, "DELETE", ts.URL+"/api/splits/"+id, ""); resp.StatusCode != http.StatusMethodNotAllowed {
 		t.Errorf("DELETE = %d, want 405", resp.StatusCode)

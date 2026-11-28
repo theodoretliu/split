@@ -55,8 +55,8 @@ func (s *Server) Routes() http.Handler {
 		})
 	})
 
-	// Pages. GET / and /splits create a split server-side so that shared
-	// /?q= import links work without JavaScript running first.
+	// Pages. GET / and /splits serve the editor for a new split (created on
+	// its first edit); with ?q= they import a split server-side.
 	r.Group(func(r chi.Router) {
 		r.Use(s.withUserID)
 		r.Get("/", s.newSplit)

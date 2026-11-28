@@ -1,20 +1,23 @@
 import React from "react";
 import { BrowserRouter, Route, Routes, Navigate } from "react-router-dom";
-import { Split } from "src/Split";
-import { SplitSingle } from "src/SplitSingle";
+import { SplitEditor } from "src/SplitSingle";
 import { SplitShare } from "~/pages/SplitShare";
 
 export const App = () => {
   return (
     <BrowserRouter>
       <Routes>
-        <Route path="/splits" element={<Split />} />
-
-        <Route path="/splits/:id" element={<SplitSingle />} />
+        {/* One parent route, so the editor stays mounted when a new split's
+            URL changes from / to /splits/:id after its first save. */}
+        <Route element={<SplitEditor />}>
+          <Route path="/" element={null} />
+          <Route path="/splits" element={null} />
+          <Route path="/splits/:id" element={null} />
+        </Route>
 
         <Route path="/splits/:id/view" element={<SplitShare />} />
 
-        <Route path="*" element={<Navigate to="/splits" />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </BrowserRouter>
   );
