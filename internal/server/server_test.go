@@ -18,6 +18,8 @@ import (
 	"github.com/theodoretliu/split/internal/signedcookie"
 )
 
+var testOptions = Options{PublicURL: "https://split.example", MCPHost: "mcp.split.example"}
+
 func newTestServer(t *testing.T) *httptest.Server {
 	ts, _ := newTestServerDB(t)
 	return ts
@@ -37,7 +39,7 @@ func newTestServerDB(t *testing.T) (*httptest.Server, *sql.DB) {
 		"robots.txt":         {Data: []byte("User-agent: *")},
 		"assets/index-ab.js": {Data: []byte("console.log(1)")},
 	}
-	ts := httptest.NewServer(New(conn, cookies, static, slog.New(slog.DiscardHandler)).Routes())
+	ts := httptest.NewServer(New(conn, cookies, static, slog.New(slog.DiscardHandler), testOptions).Routes())
 	t.Cleanup(ts.Close)
 	return ts, conn
 }

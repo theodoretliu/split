@@ -15,7 +15,8 @@ by Venmo.
 ```
 main.go                  config + server startup
 internal/server/         HTTP handlers and routes
-internal/db/             schema.sql, queries.sql, sqlc-generated code
+internal/db/             migrations/, queries.sql, sqlc-generated code
+internal/splits/         creating, reading and updating splits, and who may edit them
 internal/signedcookie/   HMAC-signed cookies
 web/                     Vite SPA; web/dist is embedded via web/embed.go
 deploy, bin/dev          deploy to production / run locally
@@ -33,7 +34,18 @@ Open http://localhost:5173. Vite serves the SPA with hot reload and proxies API
 calls to the Go server on :8080, which restarts when `.go` or `.sql` files
 change. Data goes in `data/development.sqlite`.
 
-After editing `internal/db/queries.sql` or `schema.sql`, regenerate:
+Schema changes are [golang-migrate](https://github.com/golang-migrate/migrate)
+migrations in `internal/db/migrations/`, named
+`<UTC timestamp>_<description>.up.sql` (plus an optional `.down.sql`). They're
+embedded in the binary and applied at startup, each in a transaction. The
+`go_schema_migrations` table records the version and a `dirty` flag; golang-migrate's
+default table name is taken by the Rails app's own `schema_migrations`, which is left
+alone. If a migration fails, its changes roll back, the version stays dirty, and the
+server won't start until you fix the migration and reset the row
+(`UPDATE go_schema_migrations SET version = <last good>, dirty = 0`). Add a new
+file rather than editing one that has shipped. sqlc reads the same directory as
+the schema. After changing migrations or `internal/db/queries.sql`,
+regenerate:
 
 ```sh
 go generate ./...
@@ -54,12 +66,32 @@ created a split can edit it. Anyone else with the link gets it read-only.
 | `GET /api/splits/{id}` | `{"id", "data", "read_only"}` |
 | `PUT /api/splits/{id}` | `{"data": ...}` replaces the split's data → `204`, or `403` if you didn't create it |
 
+**MCP** (`internal/server/mcp.go`): `POST /mcp` on the host
+`mcp.split.theodoretliu.com` (`MCP_HOST`) is a stateless
+[MCP](https://modelcontextprotocol.io) server with no auth. With it an
+assistant can turn a photo of a receipt into a split and hand back the share
+link. It has the same create/get/update as the API:
+
+- `create_split` creates a split and returns an `edit_token`. The token's
+  SHA-256 goes in `split_edit_tokens`, and the split's `user_id` is `token`,
+  which no browser cookie can hold, so the split is read-only in every browser.
+- `update_split` replaces a split's contents and needs its `edit_token`.
+  It can't change splits made in a browser.
+- `get_split` reads any split.
+
+Its input schemas, tool descriptions and server instructions tell the model
+the data shape and how the math works. `/mcp` 404s on the site's host, and the
+MCP host serves only `/mcp` and `/healthz`, redirecting other pages to the
+site. In development (`bin/dev`) `/mcp` is served on every host: point an MCP
+client (e.g. `npx @modelcontextprotocol/inspector`) at `http://localhost:8080/mcp`.
+
 **Pages:**
 
 | Route | |
 | --- | --- |
 | `GET /splits/{id}`, `GET /splits/{id}/view` | the SPA (redirects home if the split doesn't exist) |
 | `GET /`, `GET /splits` | the editor for a new split, which isn't saved until its first edit, so visits (and crawlers) write nothing. With `?q=` (a base64 JSON import, see `internal/server/import.go`) the server creates the split and redirects to it |
+| `GET /splits/{id}/qr`, `GET /splits/{id}/qr.svg` | a page with a big QR code of the share link (`/view`), to show people in person; or just the SVG |
 | `GET /assets/*` | Vite's hashed build output, cached forever |
 | `GET /healthz` | 200 when the database is reachable (Fly health check) |
 | anything else | the static 404 page (`web/public/404.html`) |
@@ -81,7 +113,9 @@ fly deploy -a split-rails --image <previous image>
 
 ### Configuration
 
-Set in `fly.toml` (`PORT`, `DATABASE_PATH`) and Fly secrets:
+Set in `fly.toml` (`PORT`, `DATABASE_PATH`), with defaults for `PUBLIC_URL`
+(the origin used in links the MCP tools return, `https://split.theodoretliu.com`)
+and `MCP_HOST` (`mcp.split.theodoretliu.com`), and Fly secrets:
 
 - `COOKIE_SECRET`: 32+ random bytes that sign the `user_id` cookie. Set it
   once with `fly secrets set -a split-rails --stage COOKIE_SECRET="$(openssl rand -hex 32)"`.

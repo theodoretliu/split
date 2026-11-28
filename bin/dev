@@ -13,6 +13,8 @@ export SPLIT_ENV=development
 export PORT="${PORT:-8080}"
 export DATABASE_PATH="${DATABASE_PATH:-data/development.sqlite}"
 export SPLIT_BACKEND_URL="http://localhost:$PORT"
+# Links the MCP tools return point at Vite, the front door in development.
+export PUBLIC_URL="${PUBLIC_URL:-http://localhost:5173}"
 
 [ -d web/node_modules ] || (cd web && npm install)
 

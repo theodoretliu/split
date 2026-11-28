@@ -7,6 +7,11 @@
 //	DATABASE_PATH  SQLite file (default data/development.sqlite)
 //	COOKIE_SECRET  key (32+ bytes) that signs the user_id cookie deciding who
 //	               may edit a split. Required unless SPLIT_ENV=development.
+//	PUBLIC_URL     the site's origin, for links the MCP tools return
+//	               (default https://split.theodoretliu.com)
+//	MCP_HOST       the host name the MCP server (/mcp) is served on, alone
+//	               (default mcp.split.theodoretliu.com; with
+//	               SPLIT_ENV=development, every host)
 package main
 
 import (
@@ -42,6 +47,11 @@ func run(log *slog.Logger) error {
 
 	port := getenv("PORT", "8080")
 	dbPath := getenv("DATABASE_PATH", "data/development.sqlite")
+	publicURL := getenv("PUBLIC_URL", "https://split.theodoretliu.com")
+	mcpHost, ok := os.LookupEnv("MCP_HOST")
+	if !ok && os.Getenv("SPLIT_ENV") != "development" {
+		mcpHost = "mcp.split.theodoretliu.com"
+	}
 	secret := os.Getenv("COOKIE_SECRET")
 	if secret == "" {
 		if os.Getenv("SPLIT_ENV") != "development" {
@@ -62,7 +72,7 @@ func run(log *slog.Logger) error {
 
 	srv := &http.Server{
 		Addr:              ":" + port,
-		Handler:           server.New(conn, cookies, web.Dist(), log).Routes(),
+		Handler:           server.New(conn, cookies, web.Dist(), log, server.Options{PublicURL: publicURL, MCPHost: mcpHost}).Routes(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 

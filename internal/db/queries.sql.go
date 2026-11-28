@@ -25,6 +25,21 @@ func (q *Queries) CreateSplit(ctx context.Context, arg CreateSplitParams) error 
 	return err
 }
 
+const createSplitEditToken = `-- name: CreateSplitEditToken :exec
+INSERT INTO split_edit_tokens (token_hash, split_id, created_at)
+VALUES (?, ?, strftime('%Y-%m-%d %H:%M:%f', 'now'))
+`
+
+type CreateSplitEditTokenParams struct {
+	TokenHash string
+	SplitID   string
+}
+
+func (q *Queries) CreateSplitEditToken(ctx context.Context, arg CreateSplitEditTokenParams) error {
+	_, err := q.db.ExecContext(ctx, createSplitEditToken, arg.TokenHash, arg.SplitID)
+	return err
+}
+
 const getSplit = `-- name: GetSplit :one
 
 SELECT id, user_id, data FROM splits WHERE id = ?
@@ -42,6 +57,22 @@ func (q *Queries) GetSplit(ctx context.Context, id string) (GetSplitRow, error) 
 	var i GetSplitRow
 	err := row.Scan(&i.ID, &i.UserID, &i.Data)
 	return i, err
+}
+
+const splitEditTokenExists = `-- name: SplitEditTokenExists :one
+SELECT EXISTS (SELECT 1 FROM split_edit_tokens WHERE split_id = ? AND token_hash = ?)
+`
+
+type SplitEditTokenExistsParams struct {
+	SplitID   string
+	TokenHash string
+}
+
+func (q *Queries) SplitEditTokenExists(ctx context.Context, arg SplitEditTokenExistsParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, splitEditTokenExists, arg.SplitID, arg.TokenHash)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const updateSplitData = `-- name: UpdateSplitData :exec
