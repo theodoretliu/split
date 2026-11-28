@@ -2,17 +2,14 @@ package server
 
 import (
 	"bytes"
-	"crypto/rand"
-	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/theodoretliu/split/internal/db"
+	"github.com/theodoretliu/split/internal/splits"
 )
 
 // newSplit (GET / and GET /splits) serves the editor for a new split, which the
@@ -30,7 +27,7 @@ func (s *Server) newSplit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	id, err := s.create(r, data)
+	id, err := s.splits.Create(r.Context(), userID(r), data)
 	if err != nil {
 		s.serverError(w, r, err)
 		return
@@ -41,9 +38,9 @@ func (s *Server) newSplit(w http.ResponseWriter, r *http.Request) {
 // splitPage (GET /splits/{id} and /splits/{id}/view) serves the SPA, or
 // redirects home if there's no such split.
 func (s *Server) splitPage(w http.ResponseWriter, r *http.Request) {
-	_, err := s.queries.GetSplit(r.Context(), chi.URLParam(r, "id"))
+	_, err := s.splits.Get(r.Context(), chi.URLParam(r, "id"))
 	switch {
-	case errors.Is(err, sql.ErrNoRows):
+	case errors.Is(err, splits.ErrNotFound):
 		http.Redirect(w, r, "/", http.StatusFound)
 	case err != nil:
 		s.serverError(w, r, err)
@@ -72,52 +69,48 @@ func (s *Server) createSplit(w http.ResponseWriter, r *http.Request) {
 	if data == "" {
 		data = "{}"
 	}
-	id, err := s.create(r, data)
+	id, err := s.splits.Create(r.Context(), userID(r), data)
 	if err != nil {
-		s.apiServerError(w, r, err)
+		s.apiServiceError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]string{"id": id})
 }
 
-func (s *Server) create(r *http.Request, data string) (string, error) {
-	id := newID()
-	err := s.queries.CreateSplit(r.Context(), db.CreateSplitParams{ID: id, UserID: userID(r), Data: data})
-	return id, err
-}
-
 // getSplit (GET /api/splits/{id}) returns the split and whether the requester
 // may edit it.
 func (s *Server) getSplit(w http.ResponseWriter, r *http.Request) {
-	split, ok := s.loadSplit(w, r)
-	if !ok {
+	split, err := s.splits.Get(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		s.apiServiceError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, struct {
 		ID       string          `json:"id"`
 		Data     json.RawMessage `json:"data"`
 		ReadOnly bool            `json:"read_only"`
-	}{split.ID, json.RawMessage(split.Data), split.UserID != userID(r)})
+	}{split.ID, json.RawMessage(split.Data), !split.EditableBy(userID(r))})
 }
 
 // updateSplit (PUT /api/splits/{id}) replaces the split's data. Only the
 // browser that created the split may update it.
 func (s *Server) updateSplit(w http.ResponseWriter, r *http.Request) {
-	split, ok := s.loadSplit(w, r)
-	if !ok {
+	// Check the split exists and is theirs before reading the body, so those
+	// errors win over a malformed body. UpdateAsUser checks again.
+	split, err := s.splits.Get(r.Context(), chi.URLParam(r, "id"))
+	if err == nil && !split.EditableBy(userID(r)) {
+		err = splits.ErrForbidden
+	}
+	if err != nil {
+		s.apiServiceError(w, r, err)
 		return
 	}
-	if split.UserID != userID(r) {
-		apiError(w, http.StatusForbidden, "only the creator of this split can edit it")
-		return
-	}
-
 	data, ok := readData(w, r, true)
 	if !ok {
 		return
 	}
-	if err := s.queries.UpdateSplitData(r.Context(), db.UpdateSplitDataParams{ID: split.ID, Data: data}); err != nil {
-		s.apiServerError(w, r, err)
+	if err := s.splits.UpdateAsUser(r.Context(), split.ID, userID(r), data); err != nil {
+		s.apiServiceError(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -153,24 +146,19 @@ func readData(w http.ResponseWriter, r *http.Request, required bool) (string, bo
 	return string(body.Data), true
 }
 
-// loadSplit fetches the {id} split for an API handler, writing the error
-// response itself if it can't.
-func (s *Server) loadSplit(w http.ResponseWriter, r *http.Request) (db.GetSplitRow, bool) {
-	split, err := s.queries.GetSplit(r.Context(), chi.URLParam(r, "id"))
-	if errors.Is(err, sql.ErrNoRows) {
+// apiServiceError writes the API response for an error from the splits service.
+func (s *Server) apiServiceError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, splits.ErrNotFound):
 		apiError(w, http.StatusNotFound, "split not found")
-		return split, false
+	case errors.Is(err, splits.ErrForbidden):
+		apiError(w, http.StatusForbidden, "only the creator of this split can edit it")
+	case errors.Is(err, splits.ErrInvalidData):
+		apiError(w, http.StatusBadRequest, `"data" must be an object`)
+	default:
+		s.log.Error("request failed", "method", r.Method, "path", r.URL.Path, "err", err)
+		apiError(w, http.StatusInternalServerError, "internal server error")
 	}
-	if err != nil {
-		s.apiServerError(w, r, err)
-		return split, false
-	}
-	return split, true
-}
-
-func (s *Server) apiServerError(w http.ResponseWriter, r *http.Request, err error) {
-	s.log.Error("request failed", "method", r.Method, "path", r.URL.Path, "err", err)
-	apiError(w, http.StatusInternalServerError, "internal server error")
 }
 
 // apiError writes {"error": msg}.
@@ -187,13 +175,4 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(v)
-}
-
-// newID returns a random (version 4) UUID, the id format the Rails app used.
-func newID() string {
-	var b [16]byte
-	rand.Read(b[:])
-	b[6] = b[6]&0x0f | 0x40
-	b[8] = b[8]&0x3f | 0x80
-	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
 }

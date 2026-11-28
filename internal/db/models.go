@@ -11,3 +11,9 @@ type Split struct {
 	CreatedAt interface{}
 	UpdatedAt interface{}
 }
+
+type SplitEditToken struct {
+	TokenHash string
+	SplitID   string
+	CreatedAt interface{}
+}
