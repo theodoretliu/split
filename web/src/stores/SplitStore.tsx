@@ -29,7 +29,7 @@ export class SplitStore {
   }
 
   fetchSplit = async (id: string) => {
-    const response = await fetch(`/splits/${id}.json`, {
+    const response = await fetch(`/api/splits/${id}`, {
       method: "GET",
       headers: { "Content-Type": "application/json" },
     });
@@ -43,7 +43,7 @@ export class SplitStore {
   };
 
   updateSplit = async (split: Split) => {
-    await fetch(`/splits/${split.id}`, {
+    await fetch(`/api/splits/${split.id}`, {
       method: "PUT",
       headers: {
         "Content-Type": "application/json",

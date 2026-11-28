@@ -43,17 +43,26 @@ func (s *Server) Routes() http.Handler {
 
 	r.Get("/healthz", s.healthz)
 
+	// JSON API, used by the SPA.
+	r.Route("/api", func(r chi.Router) {
+		r.Use(s.withUserID)
+		r.Post("/splits", s.createSplit)
+		r.Get("/splits/{id}", s.getSplit)
+		r.Put("/splits/{id}", s.updateSplit)
+		r.NotFound(func(w http.ResponseWriter, r *http.Request) { apiError(w, http.StatusNotFound, "not found") })
+		r.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
+			apiError(w, http.StatusMethodNotAllowed, "method not allowed")
+		})
+	})
+
+	// Pages. GET / and /splits create a split server-side so that shared
+	// /?q= import links work without JavaScript running first.
 	r.Group(func(r chi.Router) {
 		r.Use(s.withUserID)
-
 		r.Get("/", s.newSplit)
 		r.Get("/splits", s.newSplit)
-		r.Post("/splits", s.createSplit)
-		r.Get("/splits/{id}.json", s.showSplitJSON)
-		r.Get("/splits/{id}", s.showSplitPage)
-		r.Get("/splits/{id}/view", s.showSplitPage)
-		r.Put("/splits/{id}", s.updateSplit)
-		r.Patch("/splits/{id}", s.updateSplit)
+		r.Get("/splits/{id}", s.splitPage)
+		r.Get("/splits/{id}/view", s.splitPage)
 	})
 
 	r.Handle("/assets/*", s.assets())

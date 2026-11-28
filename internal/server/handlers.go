@@ -15,7 +15,7 @@ import (
 )
 
 // newSplit (GET / and GET /splits) creates a split, optionally pre-filled from
-// the ?q= import parameter, and redirects to it.
+// the ?q= import parameter, and redirects to its page.
 func (s *Server) newSplit(w http.ResponseWriter, r *http.Request) {
 	data := "{}"
 	if q := r.URL.Query().Get("q"); q != "" {
@@ -34,14 +34,32 @@ func (s *Server) newSplit(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/splits/"+id, http.StatusFound)
 }
 
-// createSplit (POST /splits) creates an empty split and returns its id.
+// splitPage (GET /splits/{id} and /splits/{id}/view) serves the SPA, or the
+// 404 page if there's no such split.
+func (s *Server) splitPage(w http.ResponseWriter, r *http.Request) {
+	_, err := s.queries.GetSplit(r.Context(), chi.URLParam(r, "id"))
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		s.notFoundPage(w, r)
+	case err != nil:
+		s.serverError(w, r, err)
+	case s.index == nil:
+		http.Error(w, "frontend not built", http.StatusServiceUnavailable)
+	default:
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Write(s.index)
+	}
+}
+
+// createSplit (POST /api/splits) creates an empty split and returns its id.
 func (s *Server) createSplit(w http.ResponseWriter, r *http.Request) {
 	id, err := s.create(r, "{}")
 	if err != nil {
-		s.serverError(w, r, err)
+		s.apiServerError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"id": id})
+	writeJSON(w, http.StatusCreated, map[string]string{"id": id})
 }
 
 func (s *Server) create(r *http.Request, data string) (string, error) {
@@ -50,9 +68,9 @@ func (s *Server) create(r *http.Request, data string) (string, error) {
 	return id, err
 }
 
-// showSplitJSON (GET /splits/{id}.json) returns the split and whether the
-// requester may edit it.
-func (s *Server) showSplitJSON(w http.ResponseWriter, r *http.Request) {
+// getSplit (GET /api/splits/{id}) returns the split and whether the requester
+// may edit it.
+func (s *Server) getSplit(w http.ResponseWriter, r *http.Request) {
 	split, ok := s.loadSplit(w, r)
 	if !ok {
 		return
@@ -64,21 +82,7 @@ func (s *Server) showSplitJSON(w http.ResponseWriter, r *http.Request) {
 	}{split.ID, json.RawMessage(split.Data), split.UserID != userID(r)})
 }
 
-// showSplitPage (GET /splits/{id} and /splits/{id}/view) serves the SPA.
-func (s *Server) showSplitPage(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.loadSplit(w, r); !ok {
-		return
-	}
-	if s.index == nil {
-		http.Error(w, "frontend not built", http.StatusServiceUnavailable)
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Write(s.index)
-}
-
-// updateSplit (PUT/PATCH /splits/{id}) replaces the split's data. Only the
+// updateSplit (PUT /api/splits/{id}) replaces the split's data. Only the
 // browser that created the split may update it.
 func (s *Server) updateSplit(w http.ResponseWriter, r *http.Request) {
 	split, ok := s.loadSplit(w, r)
@@ -86,7 +90,7 @@ func (s *Server) updateSplit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if split.UserID != userID(r) {
-		w.WriteHeader(http.StatusUnauthorized)
+		apiError(w, http.StatusForbidden, "only the creator of this split can edit it")
 		return
 	}
 
@@ -95,33 +99,44 @@ func (s *Server) updateSplit(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		http.Error(w, "invalid JSON body", http.StatusBadRequest)
+		apiError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
 	if len(body.Data) == 0 || bytes.Equal(body.Data, []byte("null")) {
-		http.Error(w, `body must have a "data" field`, http.StatusBadRequest)
+		apiError(w, http.StatusBadRequest, `body must have a "data" field`)
 		return
 	}
 
 	if err := s.queries.UpdateSplitData(r.Context(), db.UpdateSplitDataParams{ID: split.ID, Data: string(body.Data)}); err != nil {
-		s.serverError(w, r, err)
+		s.apiServerError(w, r, err)
 		return
 	}
-	w.WriteHeader(http.StatusAccepted)
+	w.WriteHeader(http.StatusNoContent)
 }
 
-// loadSplit fetches the {id} split, writing a 404 if there isn't one.
+// loadSplit fetches the {id} split for an API handler, writing the error
+// response itself if it can't.
 func (s *Server) loadSplit(w http.ResponseWriter, r *http.Request) (db.GetSplitRow, bool) {
 	split, err := s.queries.GetSplit(r.Context(), chi.URLParam(r, "id"))
 	if errors.Is(err, sql.ErrNoRows) {
-		w.WriteHeader(http.StatusNotFound)
+		apiError(w, http.StatusNotFound, "split not found")
 		return split, false
 	}
 	if err != nil {
-		s.serverError(w, r, err)
+		s.apiServerError(w, r, err)
 		return split, false
 	}
 	return split, true
+}
+
+func (s *Server) apiServerError(w http.ResponseWriter, r *http.Request, err error) {
+	s.log.Error("request failed", "method", r.Method, "path", r.URL.Path, "err", err)
+	apiError(w, http.StatusInternalServerError, "internal server error")
+}
+
+// apiError writes {"error": msg}.
+func apiError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
 }
 
 func (s *Server) serverError(w http.ResponseWriter, r *http.Request, err error) {

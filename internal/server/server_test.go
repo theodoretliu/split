@@ -65,9 +65,9 @@ type splitJSON struct {
 
 func getSplit(t *testing.T, c *http.Client, base, id string) splitJSON {
 	t.Helper()
-	resp, body := do(t, c, "GET", base+"/splits/"+id+".json", "")
+	resp, body := do(t, c, "GET", base+"/api/splits/"+id, "")
 	if resp.StatusCode != 200 {
-		t.Fatalf("GET %s.json = %d", id, resp.StatusCode)
+		t.Fatalf("GET /api/splits/%s = %d", id, resp.StatusCode)
 	}
 	var s splitJSON
 	if err := json.Unmarshal([]byte(body), &s); err != nil {
@@ -100,9 +100,15 @@ func TestSplitLifecycle(t *testing.T) {
 			t.Errorf("GET %s = %d %q", p, resp.StatusCode, body)
 		}
 	}
-	for _, p := range []string{"/splits/nope", "/splits/nope/view", "/splits/nope.json"} {
-		if resp, _ := do(t, owner, "GET", ts.URL+p, ""); resp.StatusCode != 404 {
-			t.Errorf("GET %s = %d, want 404", p, resp.StatusCode)
+	for _, p := range []string{"/splits/nope", "/splits/nope/view"} {
+		if resp, body := do(t, owner, "GET", ts.URL+p, ""); resp.StatusCode != 404 || body != "not found page" {
+			t.Errorf("GET %s = %d %q, want the 404 page", p, resp.StatusCode, body)
+		}
+	}
+	for _, p := range []string{"/api/splits/nope", "/api/nope"} {
+		resp, body := do(t, owner, "GET", ts.URL+p, "")
+		if resp.StatusCode != 404 || !strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") || !strings.Contains(body, `"error"`) {
+			t.Errorf("GET %s = %d %q, want a JSON 404", p, resp.StatusCode, body)
 		}
 	}
 
@@ -123,28 +129,31 @@ func TestSplitLifecycle(t *testing.T) {
 
 	// Only the owner may update.
 	update := `{"data":{"venmo":"me","splitters":["a"],"items":[{"name":"x","price":3,"splitters":["a"]}],"total":3}}`
-	if resp, _ := do(t, stranger, "PUT", ts.URL+"/splits/"+id, update); resp.StatusCode != http.StatusUnauthorized {
-		t.Errorf("stranger PUT = %d, want 401", resp.StatusCode)
+	if resp, _ := do(t, stranger, "PUT", ts.URL+"/api/splits/"+id, update); resp.StatusCode != http.StatusForbidden {
+		t.Errorf("stranger PUT = %d, want 403", resp.StatusCode)
 	}
-	if resp, _ := do(t, owner, "PUT", ts.URL+"/splits/nope", update); resp.StatusCode != 404 {
+	if resp, _ := do(t, owner, "PUT", ts.URL+"/api/splits/nope", update); resp.StatusCode != 404 {
 		t.Errorf("PUT unknown = %d, want 404", resp.StatusCode)
 	}
-	if resp, _ := do(t, owner, "PUT", ts.URL+"/splits/"+id, update); resp.StatusCode != http.StatusAccepted {
-		t.Fatalf("owner PUT = %d, want 202", resp.StatusCode)
+	if resp, _ := do(t, owner, "PUT", ts.URL+"/api/splits/"+id, update); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("owner PUT = %d, want 204", resp.StatusCode)
 	}
 	if s := getSplit(t, stranger, ts.URL, id); !strings.Contains(string(s.Data), `"venmo":"me"`) {
 		t.Errorf("data after update = %s", s.Data)
 	}
-	if resp, _ := do(t, owner, "PUT", ts.URL+"/splits/"+id, `{"nodata":1}`); resp.StatusCode != 400 {
+	if resp, _ := do(t, owner, "PUT", ts.URL+"/api/splits/"+id, `{"nodata":1}`); resp.StatusCode != 400 {
 		t.Errorf("PUT without data = %d, want 400", resp.StatusCode)
 	}
 
-	// POST /splits returns a new id owned by the caller.
-	resp, body := do(t, owner, "POST", ts.URL+"/splits", "")
+	// POST /api/splits returns a new id owned by the caller.
+	resp, body := do(t, owner, "POST", ts.URL+"/api/splits", "")
 	var created struct{ ID string }
 	json.Unmarshal([]byte(body), &created)
-	if resp.StatusCode != 200 || len(created.ID) != 36 {
-		t.Fatalf("POST /splits = %d %q", resp.StatusCode, body)
+	if resp.StatusCode != http.StatusCreated || len(created.ID) != 36 {
+		t.Fatalf("POST /api/splits = %d %q", resp.StatusCode, body)
+	}
+	if resp, _ := do(t, owner, "DELETE", ts.URL+"/api/splits/"+id, ""); resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Errorf("DELETE = %d, want 405", resp.StatusCode)
 	}
 	if s := getSplit(t, owner, ts.URL, created.ID); s.ReadOnly {
 		t.Errorf("creator can't edit POSTed split")

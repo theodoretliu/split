@@ -41,19 +41,27 @@ go generate ./...
 
 Tests and checks (also run by `./deploy`): `bin/predeploy`.
 
-## API
+## Routes
 
 Who may edit a split is decided by a signed `user_id` cookie. The browser that
 created a split can edit it. Anyone else with the link gets it read-only.
 
+**API** (JSON in and out; errors are `{"error": "..."}`):
+
 | Route | |
 | --- | --- |
-| `GET /`, `GET /splits` | create a split and redirect to it. `?q=` imports a base64 JSON split (see `internal/server/import.go`) |
-| `POST /splits` | create a split, returns `{"id"}` |
-| `GET /splits/{id}`, `GET /splits/{id}/view` | the SPA |
-| `GET /splits/{id}.json` | `{"id", "data", "read_only"}` |
-| `PUT /splits/{id}` | `{"data": ...}` replaces the split's data (owner only, 202) |
-| `GET /healthz` | 200 when the database is reachable |
+| `POST /api/splits` | create an empty split → `201 {"id"}` |
+| `GET /api/splits/{id}` | `{"id", "data", "read_only"}` |
+| `PUT /api/splits/{id}` | `{"data": ...}` replaces the split's data → `204`, or `403` if you didn't create it |
+
+**Pages:**
+
+| Route | |
+| --- | --- |
+| `GET /splits/{id}`, `GET /splits/{id}/view` | the SPA (404 page if the split doesn't exist) |
+| `GET /`, `GET /splits` | create a split and redirect to it. `?q=` imports a base64 JSON split (see `internal/server/import.go`), so these stay server-side for shared import links |
+| `GET /assets/*` | Vite's hashed build output, cached forever |
+| `GET /healthz` | 200 when the database is reachable (Fly health check) |
 
 ## Deploy
 

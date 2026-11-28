@@ -18,7 +18,7 @@ func (s *Server) assets() http.Handler {
 }
 
 // publicFile serves the other top-level files in the build (favicon.ico,
-// robots.txt, ...) and a 404 page for anything else.
+// robots.txt, ...) and the 404 page for anything else.
 func (s *Server) publicFile(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
 	if (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
@@ -30,6 +30,10 @@ func (s *Server) publicFile(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	s.notFoundPage(w, r)
+}
+
+func (s *Server) notFoundPage(w http.ResponseWriter, r *http.Request) {
 	page, err := fs.ReadFile(s.static, "404.html")
 	if err != nil {
 		http.NotFound(w, r)
