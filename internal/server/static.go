@@ -12,13 +12,17 @@ import (
 func (s *Server) assets() http.Handler {
 	files := http.FileServerFS(s.static)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/") { // no directory listings
+			http.NotFound(w, r)
+			return
+		}
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		files.ServeHTTP(w, r)
 	})
 }
 
 // publicFile serves the other top-level files in the build (favicon.ico,
-// robots.txt, ...) and the 404 page for anything else.
+// robots.txt, ...). Anything else that isn't found goes to notFound.
 func (s *Server) publicFile(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
 	if (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
@@ -29,17 +33,16 @@ func (s *Server) publicFile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-
-	s.notFoundPage(w, r)
+	s.notFound(w, r)
 }
 
-func (s *Server) notFoundPage(w http.ResponseWriter, r *http.Request) {
-	page, err := fs.ReadFile(s.static, "404.html")
-	if err != nil {
-		http.NotFound(w, r)
+// notFound redirects page requests to the home page. Requests for what look
+// like files (a missing icon, an old asset, /wp-login.php) get a plain 404
+// instead, because the home page creates a new split on every visit.
+func (s *Server) notFound(w http.ResponseWriter, r *http.Request) {
+	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && path.Ext(r.URL.Path) == "" {
+		http.Redirect(w, r, "/", http.StatusFound)
 		return
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.WriteHeader(http.StatusNotFound)
-	w.Write(page)
+	http.NotFound(w, r)
 }

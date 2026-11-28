@@ -27,7 +27,6 @@ func newTestServer(t *testing.T) *httptest.Server {
 	cookies, _ := signedcookie.New([]byte("test-secret-test-secret-test-secret"))
 	static := fstest.MapFS{
 		"index.html":         {Data: []byte("<div id=react></div>")},
-		"404.html":           {Data: []byte("not found page")},
 		"robots.txt":         {Data: []byte("User-agent: *")},
 		"assets/index-ab.js": {Data: []byte("console.log(1)")},
 	}
@@ -101,9 +100,13 @@ func TestSplitLifecycle(t *testing.T) {
 		}
 	}
 	for _, p := range []string{"/splits/nope", "/splits/nope/view"} {
-		if resp, body := do(t, owner, "GET", ts.URL+p, ""); resp.StatusCode != 404 || body != "not found page" {
-			t.Errorf("GET %s = %d %q, want the 404 page", p, resp.StatusCode, body)
+		if resp, _ := do(t, owner, "GET", ts.URL+p, ""); resp.StatusCode != http.StatusFound || resp.Header.Get("Location") != "/" {
+			t.Errorf("GET %s = %d -> %q, want a redirect home", p, resp.StatusCode, resp.Header.Get("Location"))
 		}
+	}
+	// The old Rails JSON URL is gone (and, looking like a file, isn't redirected).
+	if resp, _ := do(t, owner, "GET", ts.URL+"/splits/"+id+".json", ""); resp.StatusCode != 404 {
+		t.Errorf("GET /splits/{id}.json = %d, want 404", resp.StatusCode)
 	}
 	for _, p := range []string{"/api/splits/nope", "/api/nope"} {
 		resp, body := do(t, owner, "GET", ts.URL+p, "")
@@ -193,10 +196,19 @@ func TestStatic(t *testing.T) {
 	if resp, body := do(t, c, "GET", ts.URL+"/robots.txt", ""); resp.StatusCode != 200 || body != "User-agent: *" {
 		t.Errorf("robots.txt = %d %q", resp.StatusCode, body)
 	}
-	for _, p := range []string{"/nope", "/index.html", "/assets/missing.js"} {
+	// Unknown pages go home; unknown files 404 rather than creating a split.
+	for _, p := range []string{"/nope", "/some/deep/page"} {
+		if resp, _ := do(t, c, "GET", ts.URL+p, ""); resp.StatusCode != http.StatusFound || resp.Header.Get("Location") != "/" {
+			t.Errorf("GET %s = %d -> %q, want a redirect home", p, resp.StatusCode, resp.Header.Get("Location"))
+		}
+	}
+	for _, p := range []string{"/index.html", "/assets/missing.js", "/assets/", "/apple-touch-icon-120x120.png", "/wp-login.php"} {
 		if resp, _ := do(t, c, "GET", ts.URL+p, ""); resp.StatusCode != 404 {
 			t.Errorf("GET %s = %d, want 404", p, resp.StatusCode)
 		}
+	}
+	if resp, _ := do(t, c, "POST", ts.URL+"/nope", ""); resp.StatusCode != 404 {
+		t.Errorf("POST /nope = %d, want 404", resp.StatusCode)
 	}
 	if resp, _ := do(t, c, "GET", ts.URL+"/healthz", ""); resp.StatusCode != 200 {
 		t.Errorf("healthz = %d", resp.StatusCode)

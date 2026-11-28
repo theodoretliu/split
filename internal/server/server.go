@@ -65,7 +65,7 @@ func (s *Server) Routes() http.Handler {
 		r.Get("/splits/{id}/view", s.splitPage)
 	})
 
-	r.Handle("/assets/*", s.assets())
+	r.Handle("/assets/*", s.assets()) // a missing asset is a plain 404 (see notFound)
 	r.NotFound(s.publicFile)
 	return r
 }

@@ -34,13 +34,13 @@ func (s *Server) newSplit(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/splits/"+id, http.StatusFound)
 }
 
-// splitPage (GET /splits/{id} and /splits/{id}/view) serves the SPA, or the
-// 404 page if there's no such split.
+// splitPage (GET /splits/{id} and /splits/{id}/view) serves the SPA, or
+// redirects home if there's no such split.
 func (s *Server) splitPage(w http.ResponseWriter, r *http.Request) {
 	_, err := s.queries.GetSplit(r.Context(), chi.URLParam(r, "id"))
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		s.notFoundPage(w, r)
+		s.notFound(w, r)
 	case err != nil:
 		s.serverError(w, r, err)
 	case s.index == nil:
