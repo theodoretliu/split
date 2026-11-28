@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +21,28 @@ import (
 // edit token, and update_split needs it.
 
 const maxMCPBodyBytes = 1 << 20
+
+// The tools' results also render in the chat as a card with the split's QR
+// code, on hosts that support MCP Apps
+// (https://modelcontextprotocol.io/extensions/apps): each tool names the
+// card's ui:// resource, and the host shows mcp_app.html in an iframe and
+// sends it the tool result. The QR code goes in the result's _meta, which
+// hosts pass to the card and aren't meant to show the model.
+const (
+	mcpAppURI      = "ui://split/split-card.html"
+	mcpAppMIMEType = "text/html;profile=mcp-app"
+	qrSVGMetaKey   = "split/qr_svg"
+)
+
+//go:embed mcp_app.html
+var mcpAppHTML string
+
+// mcpAppToolMeta links a tool to the card. "ui/resourceUri" is the older
+// spelling, for hosts that predate _meta.ui.
+var mcpAppToolMeta = mcp.Meta{
+	"ui":             map[string]any{"resourceUri": mcpAppURI},
+	"ui/resourceUri": mcpAppURI,
+}
 
 const mcpInstructions = `Split (split.theodoretliu.com) splits a bill between people and gives them a link that shows what each person owes, with a "Pay with Venmo" button.
 
@@ -95,6 +118,7 @@ func (s *Server) mcpHandler() http.Handler {
 			"final total including tax and tip. Returns split_id and edit_token (needed for update_split) and the share_url " +
 			"and qr_url to give the user.",
 		Annotations: &mcp.ToolAnnotations{Title: "Create split", DestructiveHint: &no, OpenWorldHint: &yes},
+		Meta:        mcpAppToolMeta,
 	}, s.toolCreateSplit)
 
 	mcp.AddTool(srv, &mcp.Tool{
@@ -103,6 +127,7 @@ func (s *Server) mcpHandler() http.Handler {
 		Description: "Replace a split's contents. Takes the same fields as create_split plus its split_id and edit_token. " +
 			"Anything left out is removed, so send the complete split, not just the changes.",
 		Annotations: &mcp.ToolAnnotations{Title: "Update split", DestructiveHint: &yes, IdempotentHint: true, OpenWorldHint: &yes},
+		Meta:        mcpAppToolMeta,
 	}, s.toolUpdateSplit)
 
 	mcp.AddTool(srv, &mcp.Tool{
@@ -110,7 +135,30 @@ func (s *Server) mcpHandler() http.Handler {
 		Title:       "Get split",
 		Description: "Look up a split's current contents and what each person owes.",
 		Annotations: &mcp.ToolAnnotations{Title: "Get split", ReadOnlyHint: true, OpenWorldHint: &no},
+		Meta:        mcpAppToolMeta,
 	}, s.toolGetSplit)
+
+	// If the host doesn't pass the result's _meta to the card, the card loads
+	// the QR code from the site instead, so the CSP allows images from it.
+	appMeta := mcp.Meta{"ui": map[string]any{
+		"csp":           map[string]any{"resourceDomains": []string{s.opts.PublicURL}},
+		"prefersBorder": true,
+	}}
+	srv.AddResource(&mcp.Resource{
+		URI:         mcpAppURI,
+		Name:        "split-card",
+		Title:       "Split",
+		Description: "Shows a split's QR code and what each person owes",
+		MIMEType:    mcpAppMIMEType,
+		Meta:        appMeta,
+	}, func(context.Context, *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+		return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{
+			URI:      mcpAppURI,
+			MIMEType: mcpAppMIMEType,
+			Text:     mcpAppHTML,
+			Meta:     appMeta,
+		}}}, nil
+	})
 
 	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{
 		Stateless:           true,
@@ -135,7 +183,7 @@ func (s *Server) toolCreateSplit(ctx context.Context, _ *mcp.CallToolRequest, in
 	res := s.result(id, d)
 	res.EditToken = token
 	res.Message = fmt.Sprintf("Created the split. Share it: %s (QR code to show in person: %s). Keep split_id and edit_token to make changes.", res.ShareURL, res.QRURL)
-	return nil, res, nil
+	return resultMeta(res), res, nil
 }
 
 func (s *Server) toolUpdateSplit(ctx context.Context, _ *mcp.CallToolRequest, in updateSplitInput) (*mcp.CallToolResult, splitResult, error) {
@@ -149,7 +197,7 @@ func (s *Server) toolUpdateSplit(ctx context.Context, _ *mcp.CallToolRequest, in
 	}
 	res := s.result(id, d)
 	res.Message = "Updated the split. Share link: " + res.ShareURL + " (QR code: " + res.QRURL + ")"
-	return nil, res, nil
+	return resultMeta(res), res, nil
 }
 
 func (s *Server) toolGetSplit(ctx context.Context, _ *mcp.CallToolRequest, in getSplitInput) (*mcp.CallToolResult, splitResult, error) {
@@ -163,7 +211,17 @@ func (s *Server) toolGetSplit(ctx context.Context, _ *mcp.CallToolRequest, in ge
 	}
 	res := s.result(split.ID, d)
 	res.Message = "Share link: " + res.ShareURL + " (QR code: " + res.QRURL + ")"
-	return nil, res, nil
+	return resultMeta(res), res, nil
+}
+
+// resultMeta returns a tool result carrying the share link's QR code, for the
+// card. The SDK fills in the content and structuredContent from res.
+func resultMeta(res splitResult) *mcp.CallToolResult {
+	svg, err := qrSVG(res.ShareURL)
+	if err != nil {
+		return nil // the card falls back to fetching qr_url + ".svg"
+	}
+	return &mcp.CallToolResult{Meta: mcp.Meta{qrSVGMetaKey: svg}}
 }
 
 // toolError turns a service error into a message the model can act on.
