@@ -62,7 +62,7 @@ created a split can edit it. Anyone else with the link gets it read-only.
 | `GET /`, `GET /splits` | create a split and redirect to it. `?q=` imports a base64 JSON split (see `internal/server/import.go`), so these stay server-side for shared import links |
 | `GET /assets/*` | Vite's hashed build output, cached forever |
 | `GET /healthz` | 200 when the database is reachable (Fly health check) |
-| anything else | redirects home, except paths that look like files (have an extension), which 404, since home creates a split on every visit |
+| anything else | the static 404 page (`web/public/404.html`) |
 
 ## Deploy
 

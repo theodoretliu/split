@@ -40,7 +40,7 @@ func (s *Server) splitPage(w http.ResponseWriter, r *http.Request) {
 	_, err := s.queries.GetSplit(r.Context(), chi.URLParam(r, "id"))
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		s.notFound(w, r)
+		http.Redirect(w, r, "/", http.StatusFound)
 	case err != nil:
 		s.serverError(w, r, err)
 	case s.index == nil:

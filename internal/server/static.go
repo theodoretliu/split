@@ -22,7 +22,7 @@ func (s *Server) assets() http.Handler {
 }
 
 // publicFile serves the other top-level files in the build (favicon.ico,
-// robots.txt, ...). Anything else that isn't found goes to notFound.
+// robots.txt, ...) and the static 404 page for anything else.
 func (s *Server) publicFile(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
 	if (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
@@ -36,13 +36,14 @@ func (s *Server) publicFile(w http.ResponseWriter, r *http.Request) {
 	s.notFound(w, r)
 }
 
-// notFound redirects page requests to the home page. Requests for what look
-// like files (a missing icon, an old asset, /wp-login.php) get a plain 404
-// instead, because the home page creates a new split on every visit.
+// notFound serves the static 404 page (web/public/404.html).
 func (s *Server) notFound(w http.ResponseWriter, r *http.Request) {
-	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && path.Ext(r.URL.Path) == "" {
-		http.Redirect(w, r, "/", http.StatusFound)
+	page, err := fs.ReadFile(s.static, "404.html")
+	if err != nil {
+		http.NotFound(w, r)
 		return
 	}
-	http.NotFound(w, r)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusNotFound)
+	w.Write(page)
 }
