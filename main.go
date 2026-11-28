@@ -70,9 +70,16 @@ func run(log *slog.Logger) error {
 	}
 	defer conn.Close()
 
+	// In development, read the built frontend from disk, so that a rebuilt MCP
+	// App card (bin/dev rebuilds it) is served without rebuilding the server.
+	static := web.Dist()
+	if os.Getenv("SPLIT_ENV") == "development" {
+		static = os.DirFS("web/dist")
+	}
+
 	srv := &http.Server{
 		Addr:              ":" + port,
-		Handler:           server.New(conn, cookies, web.Dist(), log, server.Options{PublicURL: publicURL, MCPHost: mcpHost}).Routes(),
+		Handler:           server.New(conn, cookies, static, log, server.Options{PublicURL: publicURL, MCPHost: mcpHost}).Routes(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 

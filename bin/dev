@@ -31,6 +31,13 @@ trap cleanup EXIT INT TERM
 vite_pid=$!
 pids+=($vite_pid)
 
+# Build the MCP App card (web/dist/mcp-app.html) before the Go server starts,
+# since the server only links its tools to the card if it's there, then rebuild
+# it as it changes; the server reads it from disk in development.
+(cd web && npx vite build --config vite.mcp-app.config.ts --logLevel warn)
+(cd web && exec npx vite build --config vite.mcp-app.config.ts --watch --logLevel warn) &
+pids+=($!)
+
 # Rebuild and restart the Go server whenever Go or SQL sources change.
 fingerprint() { find . -path ./web/node_modules -prune -o \( -name '*.go' -o -name '*.sql' -o -name go.mod \) -type f -print0 | xargs -0 stat -f '%m %N' | sort | shasum; }
 server_pid=""
