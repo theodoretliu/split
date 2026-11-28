@@ -44,6 +44,8 @@ export class Host {
   onToolResult?: (result: CallToolResult) => void;
   onToolCancelled?: (reason?: string) => void;
   onHostContextChanged?: (ctx: HostContext) => void;
+  /** Called before the host removes the card; the host waits for it. */
+  onTeardown?: () => Promise<void>;
 
   private nextId = 1;
   private pending = new Map<number | string, { resolve: (r: any) => void; reject: (e: Error) => void }>();
@@ -64,9 +66,12 @@ export class Host {
     return result?.hostContext ?? {};
   }
 
-  /** Calls one of the server's tools through the host. */
-  async callTool(name: string, args: Record<string, unknown>): Promise<CallToolResult> {
-    const result: CallToolResult = await this.request("tools/call", { name, arguments: args });
+  /**
+   * Calls one of the server's tools through the host. Gives up after
+   * timeoutMs, since a host may never answer (the call may still have run).
+   */
+  async callTool(name: string, args: Record<string, unknown>, timeoutMs = 15000): Promise<CallToolResult> {
+    const result: CallToolResult = await this.request("tools/call", { name, arguments: args }, timeoutMs);
     if (result.isError) {
       throw new Error(textOf(result) || `${name} failed`);
     }
@@ -96,10 +101,24 @@ export class Host {
     window.parent.postMessage({ jsonrpc: "2.0", ...message }, "*");
   }
 
-  private request(method: string, params: unknown): Promise<any> {
+  private request(method: string, params: unknown, timeoutMs?: number): Promise<any> {
     const id = this.nextId++;
     this.send({ id, method, params });
-    return new Promise((resolve, reject) => this.pending.set(id, { resolve, reject }));
+    return new Promise((resolve, reject) => {
+      if (timeoutMs === undefined) {
+        this.pending.set(id, { resolve, reject });
+        return;
+      }
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error("the chat didn't answer in time"));
+      }, timeoutMs);
+      const done = () => clearTimeout(timer);
+      this.pending.set(id, {
+        resolve: (r) => (done(), resolve(r)),
+        reject: (e) => (done(), reject(e)),
+      });
+    });
   }
 
   private notify(method: string, params: unknown) {
@@ -123,7 +142,15 @@ export class Host {
 
     if (msg.id !== undefined) {
       // A request from the host.
-      if (msg.method === "ui/resource-teardown" || msg.method === "ping") {
+      if (msg.method === "ui/resource-teardown") {
+        // Give unsaved changes a moment to save, but don't hold the host up:
+        // it may not answer tool calls while it tears the card down.
+        const id = msg.id;
+        const timeout = new Promise((resolve) => setTimeout(resolve, 1500));
+        Promise.race([Promise.resolve(this.onTeardown?.()).catch(() => {}), timeout]).then(() =>
+          this.send({ id, result: {} }),
+        );
+      } else if (msg.method === "ping") {
         this.send({ id: msg.id, result: {} });
       } else {
         this.send({ id: msg.id, error: { code: -32601, message: `Method not found: ${msg.method}` } });

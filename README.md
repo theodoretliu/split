@@ -89,10 +89,13 @@ taps names to say who had what. The card is a small React app
 (`web/src/mcp-app`), which `vite.mcp-app.config.ts` builds into one
 self-contained file, `web/dist/mcp-app.html`. The tools name it as their
 `ui://` resource, and the host renders it in an iframe and sends it the tool
-result. Taps call `assign_item`, which hosts that support MCP Apps offer to the card
-but not the model (other clients list it like any tool; it needs the edit
-token). It changes one item's splitters if they're still what the card showed, and the card then tells the model
-what changed (`ui/update-model-context`). Cards made by `create_split` or
+result. Taps show at once (the card works out the new amounts itself) and are
+saved half a second after the last one, together, with `assign_items`, which
+hosts that support MCP Apps offer to the card but not the model (other clients
+list it like any tool; it needs the edit token). It changes the items'
+splitters only if they're all still what the card showed, and the card then
+tells the model what changed (`ui/update-model-context`). `assign_item`, which
+changes one item, is kept for cards that hosts have cached. Cards made by `create_split` or
 `update_split` can edit (they have the edit token); `get_split` cards can't.
 Without a built card (e.g. `go test`), the tools don't link to one. To try
 the card, `bin/dev` rebuilds it as it changes, and the Go server reads it from
