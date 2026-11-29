@@ -58,6 +58,9 @@ ul {
 button {
   font: inherit;
   cursor: pointer;
+  /* Two quick taps on neighbouring chips would otherwise read as a double
+     tap, and the browser would swallow the second one. */
+  touch-action: manipulation;
 }
 button:disabled {
   cursor: default;
