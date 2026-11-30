@@ -44,6 +44,54 @@ function owesOf(s: Split): { name: string; amount: number }[] {
   return s.splitters.map((name) => ({ name, amount: round2(((shares.get(name) ?? 0) * s.total!) / subtotal) }));
 }
 
+// How far a touch may move and still count as a tap rather than a scroll.
+const TAP_SLOP_PX = 10;
+
+// A button that acts as soon as a touch lifts, rather than waiting for the
+// click the browser makes of it: on phones, a quick tap on a neighbouring
+// button often gets no click at all (the browser takes the two taps for one
+// gesture), though it always gets its pointer events. The click that may
+// still follow a handled touch is ignored. Mouse and keyboard use the click.
+function TapButton({
+  onTap,
+  ...props
+}: { onTap: () => void } & Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, "onClick">) {
+  const touch = useRef<{ id: number; x: number; y: number } | null>(null);
+  // Clicks still to ignore: one per handled touch, until a while after the last.
+  const skip = useRef({ clicks: 0, until: 0 });
+  return (
+    <button
+      type="button"
+      {...props}
+      onPointerDown={(e) => {
+        touch.current = e.pointerType === "mouse" ? null : { id: e.pointerId, x: e.clientX, y: e.clientY };
+      }}
+      onPointerCancel={() => {
+        touch.current = null; // The browser took the touch over, e.g. to scroll.
+      }}
+      onPointerUp={(e) => {
+        const t = touch.current;
+        touch.current = null;
+        if (props.disabled || !t || t.id !== e.pointerId || Math.hypot(e.clientX - t.x, e.clientY - t.y) > TAP_SLOP_PX) {
+          return;
+        }
+        skip.current = { clicks: skip.current.clicks + 1, until: e.timeStamp + 800 };
+        onTap();
+      }}
+      onClick={(e) => {
+        // The click a touch we've handled turns into, if the browser sends it.
+        const s = skip.current;
+        if (s.clicks > 0 && e.timeStamp < s.until) {
+          s.clicks--;
+          return;
+        }
+        s.clicks = 0;
+        onTap();
+      }}
+    />
+  );
+}
+
 function splitOf(result: CallToolResult): Split | null {
   const s = result.structuredContent as Split | undefined;
   return s && typeof s.share_url === "string" ? s : null;
@@ -273,22 +321,21 @@ export function Card({ host }: { host: Host }) {
                   {split.splitters.map((name) => {
                     const on = chosen.includes(name);
                     return (
-                      <button
+                      <TapButton
                         key={name}
-                        type="button"
                         className="chip"
                         aria-pressed={on}
                         disabled={!editable}
-                        onClick={() => assign(i, ordered(on ? chosen.filter((n) => n !== name) : [...chosen, name]))}
+                        onTap={() => assign(i, ordered(on ? chosen.filter((n) => n !== name) : [...chosen, name]))}
                       >
                         {name}
-                      </button>
+                      </TapButton>
                     );
                   })}
                   {editable && split.splitters.length > 2 && (
-                    <button type="button" className="chip all" onClick={() => assign(i, everyone ? [] : [...split.splitters])}>
+                    <TapButton className="chip all" onTap={() => assign(i, everyone ? [] : [...split.splitters])}>
                       {everyone ? "None" : "All"}
-                    </button>
+                    </TapButton>
                   )}
                 </div>
               </div>
